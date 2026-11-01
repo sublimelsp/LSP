@@ -22,10 +22,10 @@ from .core.views import make_command_link
 from .diagnostics import DiagnosticsAnnotationsView
 from .session_buffer import SessionBuffer
 from typing import Any
+from typing import cast
 from typing import TYPE_CHECKING
 from weakref import ref
 from weakref import WeakValueDictionary
-import asyncio
 import html
 import itertools
 import sublime
@@ -96,11 +96,9 @@ class SessionView:
         # If the session is exiting then there's no point in sending textDocument/didClose and there's also no point
         # in unregistering ourselves from the session.
         if not self.session.exiting:
-            results = await asyncio.gather(
-                *(data.cancel() for data in self._active_requests.values() if data.request.view),
-                return_exceptions=True
-            )
-            exceptions.extend(result for result in results if isinstance(result, Exception))
+            for data in list(self._active_requests.values()):
+                if data.request.view:
+                    data.cancel()
             await self.session.unregister_session_view(self)
         self.session.config.erase_view_status(self.view)
         for severity in reversed(DIAGNOSTIC_STYLES.keys()):
@@ -212,7 +210,7 @@ class SessionView:
                     continue
                 if trigger.get("server", "") == name and trigger.get("registration_id", "") == registration_id:
                     continue
-                new_triggers.append(trigger)
+                new_triggers.append(cast('dict[str, str]', trigger))
             settings.set(self.AC_TRIGGERS_KEY, new_triggers)
 
     def _apply_auto_complete_triggers(
@@ -238,7 +236,7 @@ class SessionView:
         if isinstance(registration_id, str):
             # This key is not used by Sublime, but is used as a "breadcrumb" as well, for dynamic registrations.
             trigger["registration_id"] = registration_id
-        triggers: list[dict[str, str]] = settings.get(self.AC_TRIGGERS_KEY) or []
+        triggers = cast('list[dict[str, str]]', settings.get(self.AC_TRIGGERS_KEY) or [])
         triggers.append(trigger)
         settings.set(self.AC_TRIGGERS_KEY, triggers)
 

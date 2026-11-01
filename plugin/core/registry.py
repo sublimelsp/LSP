@@ -21,7 +21,6 @@ from typing import TYPE_CHECKING
 import inspect
 import operator
 import sublime
-import sublime_aio
 import sublime_api  # pyright: ignore[reportMissingImports]
 import sublime_plugin
 
@@ -61,31 +60,45 @@ def get_position(view: sublime.View, event: dict | None = None, point: int | Non
         return None
 
 
-def _bind_coroutine_command(
-    command: sublime_plugin.Command,
-    args: dict[str, Any] | None,
-    window: sublime.Window | None,
-    can_accept_input: Callable[[], bool],
-) -> Coroutine[Any, Any, None] | None:
-    """
-    Bind the given arguments to the `async def run` method of a command, without running it yet.
-
-    If required arguments are missing and the command can accept input, the input overlay of the command palette is
-    shown instead and None is returned.
-    """
-    run = cast('Callable[..., Coroutine[Any, Any, None]]', command.run)
-    try:
-        # Calling a coroutine function only binds the arguments and does not execute its body yet. So a TypeError raised
-        # here can only originate from missing or unexpected arguments.
-        return run(**args) if args else run()
-    except TypeError as e:
-        if 'required positional argument' in str(e) and window and can_accept_input():
-            window.run_command('show_overlay', {'overlay': 'command_palette', 'command': command.name(), 'args': args})
-            return None
-        raise
+def _is_edit_parameter(param: inspect.Parameter) -> bool:
+    """Check whether the given parameter of a `TextCommand.run` method looks like it receives the edit token."""
+    if param.kind not in {inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD}:
+        return False
+    if param.name in {'edit', '_edit', '_'}:
+        return True
+    annotation = param.annotation
+    if isinstance(annotation, str):
+        return annotation in {'sublime.Edit', 'Edit'}
+    return annotation is sublime.Edit
 
 
-class LspWindowCommand(sublime_plugin.WindowCommand):
+class AsyncCommandMixin:
+
+    def _async_run(
+        self,
+        args: dict[str, Any] | None,
+        command: sublime_plugin.Command,
+        window: sublime.Window,
+        can_accept_input: Callable[[], bool],
+    ) -> None:
+        run = cast('Callable[..., Coroutine[Any, Any, None]]', command.run)
+        try:
+            # Calling a coroutine function only binds the arguments and does not execute its body yet. So a TypeError
+            # raised here can only originate from missing or unexpected arguments.
+            coro = run(**args) if args else run()
+        except TypeError as e:
+            # Matches both "missing N required positional argument(s)" and "missing N required keyword-only
+            # argument(s)".
+            if 'required' in str(e) and window and can_accept_input():
+                window.run_command(
+                    'show_overlay', {'overlay': 'command_palette', 'command': command.name(), 'args': args}
+                )
+                return
+            raise
+        run_coroutine(coro)
+
+
+class LspWindowCommand(sublime_plugin.WindowCommand, AsyncCommandMixin):
     """
     Inherit from this class to define requests which are not bound to a particular view. This allows to run requests
     for example from links in HtmlSheets or when an unrelated file has focus.
@@ -124,15 +137,9 @@ class LspWindowCommand(sublime_plugin.WindowCommand):
             super().run_(edit_token, args)  # pyright: ignore[reportAttributeAccessIssue]
             return
         args = self.filter_args(args)  # pyright: ignore[reportAttributeAccessIssue]
-        coro = _bind_coroutine_command(
-            self, args, self.window,
-            lambda: sublime_api.window_can_accept_input(self.window.id(), self.name(), args))
-        if coro is None:
-            return
-        if self.cancel_previous_run and self._run_future and not self._run_future.done():
-            # Cancelling the concurrent future also cancels the underlying asyncio task.
-            self._run_future.cancel()
-        self._run_future = run_coroutine(coro)
+        self._async_run(
+            args, self, self.window, lambda: sublime_api.window_can_accept_input(self.window.id(), self.name(), args)
+        )
 
     def is_enabled(self) -> bool:
         return self.session() is not None
@@ -175,7 +182,7 @@ class LspWindowCommand(sublime_plugin.WindowCommand):
         return windows.lookup(self.window)
 
 
-class LspTextCommand(sublime_plugin.TextCommand):
+class LspTextCommand(sublime_plugin.TextCommand, AsyncCommandMixin):
     """
     Inherit from this class to define your requests that should be triggered via the command palette and/or a
     keybinding.
@@ -197,16 +204,12 @@ class LspTextCommand(sublime_plugin.TextCommand):
     # name attached to the active view. By default it will default to the name of the pacakge it's defined in.
     session_name: str = ''
 
-    # Only applies when `run` is a coroutine function. When this is True in a derived class, invoking the command while
-    # a previous invocation is still running cancels the previous invocation.
-    cancel_previous_run: ClassVar[bool] = False
-
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         run = cls.__dict__.get('run')
         if run is not None and inspect.iscoroutinefunction(run):
-            params = list(inspect.signature(run).parameters)
-            if len(params) > 1 and params[1] in {'edit', '_edit'}:
+            params = list(inspect.signature(run).parameters.values())
+            if len(params) > 1 and _is_edit_parameter(params[1]):
                 raise TypeError(f"{cls.__name__}.run is a coroutine function and must not take an edit token")
 
     def __init__(self, view: sublime.View) -> None:
@@ -223,15 +226,10 @@ class LspTextCommand(sublime_plugin.TextCommand):
             super().run_(edit_token, args)  # pyright: ignore[reportAttributeAccessIssue]
             return
         args = self.filter_args(args)  # pyright: ignore[reportAttributeAccessIssue]
-        coro = _bind_coroutine_command(
-            self, args, self.view.window(),
-            lambda: sublime_api.view_can_accept_input(self.view.id(), self.name(), args))
-        if coro is None:
-            return
-        if self.cancel_previous_run and self._run_future and not self._run_future.done():
-            # Cancelling the concurrent future also cancels the underlying asyncio task.
-            self._run_future.cancel()
-        self._run_future = run_coroutine(coro)
+        if window := self.view.window():
+            self._async_run(
+                args, self, window, lambda: sublime_api.view_can_accept_input(self.view.id(), self.name(), args)
+            )
 
     def is_enabled(self, event: dict | None = None, point: int | None = None) -> bool:
         if self.capability:
@@ -330,11 +328,17 @@ class LspRestartServerCommand(LspTextCommand):
         return False
 
 
-class LspCheckApplicableCommand(sublime_aio.ViewCommand):
+class LspCheckApplicableCommand(LspTextCommand):
 
     async def run(self, session_name: str) -> None:
         if wm := windows.lookup(self.view.window()):
             await wm.recheck_is_applicable(self.view, session_name)
+
+    def is_enabled(self, event: dict | None = None, point: int | None = None) -> bool:
+        return True
+
+    def want_event(self) -> bool:
+        return False
 
 
 def navigate_diagnostics(

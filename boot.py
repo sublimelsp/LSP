@@ -32,6 +32,7 @@ from .plugin.core.registry import windows
 from .plugin.core.settings import client_configs
 from .plugin.core.settings import load_settings
 from .plugin.core.settings import unload_settings
+from .plugin.core.settings import userprefs
 from .plugin.core.signature_help import LspSignatureHelpNavigateCommand
 from .plugin.core.signature_help import LspSignatureHelpShowCommand
 from .plugin.core.transports import kill_all_subprocesses
@@ -248,7 +249,8 @@ class Listener(sublime_aio.EventListener):
 
     async def on_exit(self) -> None:
         try:
-            await asyncio.gather(*(wm._end_sessions() for wm in windows._windows.values()), return_exceptions=True)
+            if userprefs().wait_for_servers_to_stop_at_application_exit:
+                await asyncio.gather(*(wm._end_sessions() for wm in windows._windows.values()), return_exceptions=True)
         finally:
             await kill_all_subprocesses()
 

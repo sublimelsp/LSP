@@ -83,6 +83,7 @@ from .inlay_hint import inlay_hint_to_phantom
 from dataclasses import dataclass
 from typing import Any
 from typing import cast
+from typing import Literal
 from typing import TYPE_CHECKING
 from typing import TypeVar
 from typing_extensions import deprecated
@@ -95,6 +96,10 @@ import time
 
 if TYPE_CHECKING:
     from .core.promise import Promise
+
+# When `SessionBuffer.purge_changes` makes the requests that follow a change: right away, after the user stopped typing,
+# or not at all.
+AfterChange = Literal['now', 'later', 'never']
 
 _SemanticTokensParamsT = TypeVar('_SemanticTokensParamsT', SemanticTokensParams, SemanticTokensRangeParams)
 
@@ -185,7 +190,7 @@ class SessionBuffer(TaskContainer):
         self._last_synced_version = 0
         # The version whose follow-up requests were deferred by `purge_changes`, until the changes would have been
         # purged otherwise.
-        self._deferred_requests_version: int | None = None
+        self._deferred_after_change_version: int | None = None
         self._last_text_change_time = 0.0
         self._diagnostics_debouncer_async = DebouncerNonThreadSafe(self)
         self._color_phantoms = sublime.PhantomSet(view, "lsp_color")
@@ -266,7 +271,7 @@ class SessionBuffer(TaskContainer):
     async def _check_did_close(self, view: sublime.View) -> None:
         if self.opened and self.should_notify_did_close():
             self.opened = False
-            await self.purge_changes(view, suppress_requests=True)
+            await self.purge_changes(view, after_change='never')
             await self.session.notify(did_close(uri=self._last_known_uri))
 
     def get_uri(self) -> DocumentUri | None:
@@ -441,8 +446,10 @@ class SessionBuffer(TaskContainer):
                 await asyncio.sleep(FEATURES_TIMEOUT / 1000)
                 if view.is_valid() and change_count == view.change_count():
                     await self.purge_changes(view)
-                    if (version := self._deferred_requests_version) is not None:
-                        self._deferred_requests_version = None
+                    # The changes may have been sent already with `after_change='later'`. Make the requests that follow
+                    # them now.
+                    if (version := self._deferred_after_change_version) is not None:
+                        self._deferred_after_change_version = None
                         await self._on_after_change(view, version)
 
             self.create_task(maybe_purge_later())
@@ -464,15 +471,18 @@ class SessionBuffer(TaskContainer):
 
     on_reload = on_revert
 
-    async def purge_changes(
-        self, view: sublime.View, *, suppress_requests: bool = False, defer_requests: bool = False
-    ) -> None:
+    async def purge_changes(self, view: sublime.View, *, after_change: AfterChange = 'now') -> None:
         """
         Send the pending changes to the server.
 
-        :param      suppress_requests:  Whether to skip the requests that follow a change, like for diagnostics.
-        :param      defer_requests:     Whether to make the requests that follow a change only when the changes would
-                                        have been sent otherwise, after the user stopped typing.
+        The changes are usually sent after the user stopped typing for `FEATURES_TIMEOUT`, but features that need the
+        current text sooner, like linked editing, send them right away.
+
+        :param      after_change:  When to make the requests that follow a change, see `_on_after_change`. With `'now'`
+                                   they are made right away. With `'later'` they are made only when the changes would
+                                   have been sent otherwise, after the user stopped typing. The requests would otherwise
+                                   be made, and mostly cancelled again, on every key press. With `'never'` they are not
+                                   made.
         """
         if self._pending_changes is None:
             return
@@ -494,17 +504,20 @@ class SessionBuffer(TaskContainer):
         except MissingUriError:
             return  # we're closing
         await self.session.notify_plugin_on_session_buffer_change(self)
-        if defer_requests:
-            self._deferred_requests_version = version
+        if after_change == 'later':
+            self._deferred_after_change_version = version
             return
-        self._deferred_requests_version = None
-        await self._on_after_change(view, version, suppress_requests)
+        self._deferred_after_change_version = None
+        if after_change == 'now':
+            await self._on_after_change(view, version)
 
-    async def _on_after_change(self, view: sublime.View, version: int, suppress_requests: bool = False) -> None:
+    async def _on_after_change(self, view: sublime.View, version: int) -> None:
+        """
+        Make the requests that follow a change of the document, like for pull diagnostics, semantic tokens, inlay hints,
+        document colors, document links and code lenses.
+        """
         if self._is_saving:
             self._has_changed_during_save = True
-            return
-        if suppress_requests:
             return
         try:
             request_flags = self._get_request_flags(view)

@@ -20,6 +20,7 @@ from .core.views import DIAGNOSTIC_STYLES
 from .core.views import document_highlight_key
 from .core.views import make_command_link
 from .diagnostics import DiagnosticsAnnotationsView
+from .session_buffer import AfterChange
 from .session_buffer import SessionBuffer
 from typing import Any
 from typing import cast
@@ -393,8 +394,8 @@ class SessionView:
     async def on_reload(self) -> None:
         await self.session_buffer.on_reload(self.view)
 
-    async def purge_changes(self, *, defer_requests: bool = False) -> None:
-        await self.session_buffer.purge_changes(self.view, defer_requests=defer_requests)
+    async def purge_changes(self, *, after_change: AfterChange = 'now') -> None:
+        await self.session_buffer.purge_changes(self.view, after_change=after_change)
 
     async def on_pre_save(self) -> None:
         await self.session_buffer.on_pre_save(self.view)

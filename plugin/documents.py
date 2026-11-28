@@ -1042,7 +1042,7 @@ class DocumentSyncListener(sublime_aio.ViewEventListener, AbstractViewListener, 
             # Only the server that provides the ranges needs the changes now. The other requests that follow a change
             # are still made after the user stopped typing.
             if session_view := self._session_views.get(session.config.name):
-                await session_view.purge_changes(defer_requests=True)
+                await session_view.purge_changes(after_change='later')
             await self.linked_editing.request(session, point, version)
         finally:
             self._linked_editing_request_in_flight = False

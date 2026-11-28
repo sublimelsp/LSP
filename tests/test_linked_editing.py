@@ -414,9 +414,9 @@ class LinkedEditingOnSelectionChangeTestCase(LinkedEditingTestCaseBase):
         versions: list[int] = []
         on_after_change = session_buffer._on_after_change
 
-        async def record(view: sublime.View, version: int, suppress_requests: bool = False) -> None:
+        async def record(view: sublime.View, version: int) -> None:
             versions.append(version)
-            await on_after_change(view, version, suppress_requests)
+            await on_after_change(view, version)
 
         session_buffer._on_after_change = record  # type: ignore[method-assign]
         self.addCleanup(delattr, session_buffer, '_on_after_change')

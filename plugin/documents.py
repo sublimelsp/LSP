@@ -349,7 +349,7 @@ class DocumentSyncListener(sublime_aio.ViewEventListener, AbstractViewListener, 
                         if request := sb.semantic_tokens.pending_response:
                             self.create_task(request.cancel())
                             sb.semantic_tokens.pending_response = None
-            if request_flags & RequestFlags.LINKED_EDITING_RANGE:
+            if session.has_capability(SessionView.LINKED_EDITING_RANGE_PROVIDER_KEY):
                 self.do_linked_editing_ranges_async()
 
     async def on_session_shutdown(self, session: Session) -> list[Exception]:
@@ -459,8 +459,6 @@ class DocumentSyncListener(sublime_aio.ViewEventListener, AbstractViewListener, 
             point = selection[0].b
             if session == self.session_async('documentOnTypeFormattingProvider', point):
                 request_flags |= RequestFlags.ON_TYPE_FORMATTING
-            if len(selection) == 1 and session == self.session_async('linkedEditingRangeProvider', point):
-                request_flags |= RequestFlags.LINKED_EDITING_RANGE
         return request_flags
 
     # --- Callbacks from Sublime Text ----------------------------------------------------------------------------------

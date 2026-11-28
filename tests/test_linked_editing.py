@@ -466,10 +466,12 @@ class LinkedEditingDynamicRegistrationTestCase(LinkedEditingDynamicRegistrationT
 
 class LinkedEditingDynamicUnregistrationTestCase(LinkedEditingDynamicRegistrationTestCaseBase):
 
-    async def test_unregistering_capability_stops_linked_editing(self) -> None:
+    async def test_ranges_keep_working_after_unregistering_capability(self) -> None:
         linked_editing = await self.register_and_activate()
         await self.make_server_do_fake_request("client/unregisterCapability", {
             "unregisterations": [{"id": "linked-editing", "method": "textDocument/linkedEditingRange"}]
         })
-        await self.wait_until(lambda: not linked_editing.is_active())
-        self.assertEqual(self.view.get_regions(RegionKey.LINKED_EDITING), [])
+        # The ranges don't depend on the server anymore, and end the usual way, for example when the caret leaves them.
+        self.assertTrue(linked_editing.is_active())
+        self.insert_characters("x")
+        await self.wait_until(lambda: self.view.substr(sublime.Region(0, self.view.size())) == "<divx></divx>")

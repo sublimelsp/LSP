@@ -6,14 +6,17 @@ from copy import deepcopy
 from LSP.plugin.core.aio import tick
 from LSP.plugin.core.constants import RegionKey
 from LSP.plugin.core.settings import userprefs
+from LSP.plugin.core.types import FEATURES_TIMEOUT
 from typing import Any
 from typing import Callable
 from typing import TYPE_CHECKING
 from typing_extensions import override
+import asyncio
 import sublime
 
 if TYPE_CHECKING:
     from LSP.plugin.linked_editing import LinkedEditing
+    from LSP.plugin.session_buffer import SessionBuffer
 
 
 def make_range(start: int, end: int) -> dict[str, Any]:
@@ -406,7 +409,12 @@ class LinkedEditingOnSelectionChangeTestCase(LinkedEditingTestCaseBase):
         self.left_delete()
         await self.wait_for_text("<di></di>")
 
-    async def test_requests_after_change_are_deferred(self) -> None:
+    async def defer_requests_after_change(self) -> tuple[SessionBuffer, list[int]]:
+        """
+        Make linked editing send a deletion to the server right away, which defers the requests that follow it.
+
+        :returns:   The session buffer, and the versions that the requests that follow a change are made for.
+        """
         await self.insert_tags()
         listener = self.ensure_document_listener_created()
         assert listener
@@ -428,8 +436,21 @@ class LinkedEditingOnSelectionChangeTestCase(LinkedEditingTestCaseBase):
         await self.await_message("textDocument/didChange")
         await self.await_message("textDocument/linkedEditingRange")
         self.assertEqual(versions, [])
+        return session_buffer, versions
+
+    async def test_requests_after_change_are_deferred(self) -> None:
+        _, versions = await self.defer_requests_after_change()
         # The requests that follow the change are made after the usual delay.
         await self.wait_until(lambda: versions == [self.view.change_count()])
+
+    async def test_purge_makes_deferred_requests_after_change(self) -> None:
+        session_buffer, versions = await self.defer_requests_after_change()
+        # A purge makes the deferred requests right away, although there are no changes left to send.
+        await session_buffer.purge_changes(self.view)
+        self.assertEqual(versions, [self.view.change_count()])
+        # The requests are not made again after the usual delay.
+        await asyncio.sleep(2 * FEATURES_TIMEOUT / 1000)
+        self.assertEqual(versions, [self.view.change_count()])
 
 
 class LinkedEditingDynamicRegistrationTestCaseBase(TextDocumentTestCase):

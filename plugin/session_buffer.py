@@ -97,9 +97,9 @@ import time
 if TYPE_CHECKING:
     from .core.promise import Promise
 
-# When `SessionBuffer.purge_changes` makes the requests that follow a change: right away, after the user stopped typing,
-# or not at all.
-AfterChange = Literal['now', 'later', 'never']
+# What `SessionBuffer.purge_changes` does with the requests that follow a change: make them right away, defer them until
+# a later purge, or skip them.
+AfterChange = Literal['now', 'defer', 'skip']
 
 _SemanticTokensParamsT = TypeVar('_SemanticTokensParamsT', SemanticTokensParams, SemanticTokensRangeParams)
 
@@ -188,8 +188,8 @@ class SessionBuffer(TaskContainer):
         self.supported_diagnostic_tags: set[DiagnosticTag] = set()
         self._document_diagnostic_pending_requests: dict[DiagnosticsIdentifier, PendingDocumentDiagnosticRequest | None] = {}  # ruff: ignore[line-too-long]
         self._last_synced_version = 0
-        # The version whose follow-up requests were deferred by `purge_changes`, until the changes would have been
-        # purged otherwise.
+        # The version whose follow-up requests were deferred by `purge_changes`. They are made by the next purge with
+        # `after_change='now'`.
         self._deferred_after_change_version: int | None = None
         self._last_text_change_time = 0.0
         self._diagnostics_debouncer_async = DebouncerNonThreadSafe(self)
@@ -271,7 +271,7 @@ class SessionBuffer(TaskContainer):
     async def _check_did_close(self, view: sublime.View) -> None:
         if self.opened and self.should_notify_did_close():
             self.opened = False
-            await self.purge_changes(view, after_change='never')
+            await self.purge_changes(view, after_change='skip')
             await self.session.notify(did_close(uri=self._last_known_uri))
 
     def get_uri(self) -> DocumentUri | None:
@@ -446,11 +446,6 @@ class SessionBuffer(TaskContainer):
                 await asyncio.sleep(FEATURES_TIMEOUT / 1000)
                 if view.is_valid() and change_count == view.change_count():
                     await self.purge_changes(view)
-                    # The changes may have been sent already with `after_change='later'`. Make the requests that follow
-                    # them now.
-                    if (version := self._deferred_after_change_version) is not None:
-                        self._deferred_after_change_version = None
-                        await self._on_after_change(view, version)
 
             self.create_task(maybe_purge_later())
 
@@ -478,13 +473,21 @@ class SessionBuffer(TaskContainer):
         The changes are usually sent after the user stopped typing for `FEATURES_TIMEOUT`, but features that need the
         current text sooner, like linked editing, send them right away.
 
-        :param      after_change:  When to make the requests that follow a change, see `_on_after_change`. With `'now'`
-                                   they are made right away. With `'later'` they are made only when the changes would
-                                   have been sent otherwise, after the user stopped typing. The requests would otherwise
-                                   be made, and mostly cancelled again, on every key press. With `'never'` they are not
-                                   made.
+        :param      after_change:  What to do with the requests that follow a change, see `_on_after_change`. With
+                                   `'now'` they are made right away, also for changes that were sent earlier with
+                                   `'defer'`. With `'defer'` they are made by the next purge with `'now'`, at the latest
+                                   after the user stopped typing. The requests would otherwise be made, and mostly
+                                   cancelled again, on every key press. With `'skip'` they are not made, and requests
+                                   that are still deferred are dropped.
         """
         if self._pending_changes is None:
+            if after_change == 'defer':
+                return
+            version = self._deferred_after_change_version
+            self._deferred_after_change_version = None
+            if after_change == 'now' and version is not None:
+                # The changes were sent with `after_change='defer'`. Make the requests that follow them now.
+                await self._on_after_change(view, version)
             return
         sync_kind = self.text_sync_kind()
         if sync_kind == TextDocumentSyncKind.None_:
@@ -504,7 +507,7 @@ class SessionBuffer(TaskContainer):
         except MissingUriError:
             return  # we're closing
         await self.session.notify_plugin_on_session_buffer_change(self)
-        if after_change == 'later':
+        if after_change == 'defer':
             self._deferred_after_change_version = version
             return
         self._deferred_after_change_version = None

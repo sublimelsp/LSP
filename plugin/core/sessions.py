@@ -1808,6 +1808,15 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
 
         return self.create_task_and_wrap_in_compat_promise(do())
 
+    async def open_externally(self, uri: DocumentUri | str) -> bool:
+        """
+        Open a URI or a file path with the default application of the OS.
+
+        Returns whether the URI was opened successfully. Note that this currently blocks the event loop until the OS
+        command that opens the URI returns.
+        """
+        return open_externally(uri)
+
     @deprecated("use Session.open_location instead")
     def open_location_async(
         self,
@@ -2577,7 +2586,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
     async def on_window_show_document(self, params: ShowDocumentParams) -> ShowDocumentResult:
         uri = params.get("uri")
         if params.get("external"):
-            return {"success": open_externally(uri)}
+            return {"success": await self.open_externally(uri)}
         # TODO: ST API does not allow us to say "do not focus this new view"
         result = await self.open_uri(uri, params.get("selection"))
         return {"success": bool(result)}
@@ -2649,12 +2658,16 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
             elif kind == 'report':
                 value = cast('WorkDoneProgressReport', value)
                 progress = self._progress[token]
-                assert isinstance(progress, WindowProgressReporter)
+                if progress is None:
+                    debug(f'$/progress report without begin for token: {token}')
+                    return
                 progress(value.get("message"), value.get("percentage"))
             elif kind == 'end':
                 value = cast('WorkDoneProgressEnd', value)
                 progress = self._progress.pop(token)
-                assert isinstance(progress, WindowProgressReporter)
+                if progress is None:
+                    debug(f'$/progress end without begin for token: {token}')
+                    return
                 title = progress.title
                 progress = None
                 message = value.get('message')
@@ -2913,10 +2926,8 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
                 await transport.close()
 
     async def send_payload(self, payload: JSONRPCMessage) -> None:
-        try:
-            await self._transport.send(payload)  # pyright: ignore[reportOptionalMemberAccess]
-        except AttributeError:
-            pass
+        if self._transport:
+            await self._transport.send(payload)
 
     async def deduce_payload(
         self,

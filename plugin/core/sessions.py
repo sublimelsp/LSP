@@ -1412,10 +1412,13 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
             return await self._initialize_impl(variables, working_directory, transport)
         except:
             self._end_requested = True
+            started = self._transport is not None  # on_transport_close sets self._transport to None
             exit_code, ex = await transport.close()
-            if not self._transport:
-                with contextlib.suppress(Exception):
+            if not started:
+                try:
                     await self.on_transport_close(exit_code or 0, ex)
+                except Exception as ex:
+                    exception_log("failed closing", ex)
             raise
 
     async def _initialize_impl(

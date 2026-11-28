@@ -121,17 +121,17 @@ The command classes `LspTextCommand` and `LspWindowCommand` now have the ability
 
 This is a small increase in user experience for query-like commands that do not alter the state of the buffer.
 
-To opt into this automatic cancellation behavior, set the class-level boolean `cancel_previous_run` to `True`:
+To opt into this automatic cancellation behavior, write an `async def run` method, and set the class-level boolean `cancel_previous_run` to `True`:
 
 ```python
-    from LSP.plugin import LspTextCommand
+from LSP.plugin import LspTextCommand
 
-    class SomeCustomCommand(LspTextCommand):
+class SomeCustomCommand(LspTextCommand):
 
-        cancel_previous_run = True
+    cancel_previous_run = True
 
-        async def run(self, **kwargs: Any) -> None:
-            ...
+    async def run(self, **kwargs: Any) -> None:
+        ...
 ```
 
 Cancellation surfaces as an `asyncio.CancelledError` exception.

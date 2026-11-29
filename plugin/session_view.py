@@ -98,10 +98,7 @@ class SessionView:
         if not self.session.exiting:
             for data in list(self._active_requests.values()):
                 if data.request.view:
-                    try:
-                        data.cancel()
-                    except Exception as ex:
-                        exceptions.append(ex)
+                    data.cancel()
             await self.session.unregister_session_view(self)
         self.session.config.erase_view_status(self.view)
         for severity in reversed(DIAGNOSTIC_STYLES.keys()):

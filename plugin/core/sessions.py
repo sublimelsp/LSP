@@ -1078,7 +1078,7 @@ class CancellableRequest(RequestController, Generic[R]):
         However, note that immediately awaiting this object prevents you from ever canceling it.
         When the language server replies with an error, an object of type protocol.Error is returned.
         When the coroutine awaiting the request is cancelled (using task.cancel() or something similar),
-        the cancellation is held off for a bit in order to cancel the request server-side.
+        the request is cancelled as well and a `$/cancelRequest` notification is sent to the server in the background.
         """
         return self._run().__await__()
 

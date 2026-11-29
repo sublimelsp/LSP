@@ -3,7 +3,7 @@ lint = [
   "basedpyright==1.40.2; python_version >= '3.10'",
   "orjson==3.10.15; python_version < '3.10'",
   "orjson==3.13.0; python_version >= '3.10'",
-  "ruff==0.17.5",
+  "ruff==0.17.6",
   "sublime-text-stubs==4200.2; python_version < '3.14'",
   "sublime-text-stubs==4213.1; python_version >= '3.14'",
 ]

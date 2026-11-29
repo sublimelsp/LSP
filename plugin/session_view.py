@@ -26,7 +26,6 @@ from typing import cast
 from typing import TYPE_CHECKING
 from weakref import ref
 from weakref import WeakValueDictionary
-import asyncio
 import html
 import itertools
 import sublime
@@ -97,11 +96,12 @@ class SessionView:
         # If the session is exiting then there's no point in sending textDocument/didClose and there's also no point
         # in unregistering ourselves from the session.
         if not self.session.exiting:
-            results = await asyncio.gather(
-                *(data.cancel() for data in self._active_requests.values() if data.request.view),
-                return_exceptions=True
-            )
-            exceptions.extend(result for result in results if isinstance(result, Exception))
+            for data in list(self._active_requests.values()):
+                if data.request.view:
+                    try:
+                        data.cancel()
+                    except Exception as ex:
+                        exceptions.append(ex)
             await self.session.unregister_session_view(self)
         self.session.config.erase_view_status(self.view)
         for severity in reversed(DIAGNOSTIC_STYLES.keys()):

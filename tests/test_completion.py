@@ -8,6 +8,8 @@ from LSP.plugin.completion import completion_with_defaults
 from LSP.plugin.completion import CompletionTriggerInfo
 from LSP.plugin.completion import format_completion
 from LSP.plugin.completion import LspApplyCompletionCommand
+from LSP.plugin.completion import LspApplyResolvedCompletionCommand
+from LSP.plugin.completion import LspSelectCompletionCommand
 from LSP.protocol import CompletionItem
 from LSP.protocol import CompletionItemDefaults
 from LSP.protocol import CompletionItemKind
@@ -62,22 +64,38 @@ class CompletionsTestsBase(TextDocumentTestCase):
         await self.wait_until(self.view.is_auto_complete_visible)
 
     async def commit_completion(self, commit_completion_command: str = "commit_completion") -> None:
-        # The completion is applied by the "lsp_apply_completion" command, which runs asynchronously when the item
-        # needs to be resolved first. Neither a change of the change count nor a "textDocument/didChange" notification
-        # can tell when that has happened, because ST's KEEP_PREFIX rollback modifies the buffer too, so wait for the
-        # command itself.
+        # The completion is applied by the "lsp_apply_completion" command. When the item is resolved, its additional
+        # text edits are applied later by the "lsp_apply_resolved_completion" command. Neither a change of the change
+        # count nor a "textDocument/didChange" notification can tell when that has happened, because ST's KEEP_PREFIX
+        # rollback modifies the buffer too, so wait for the commands themselves.
         applied = False
+        resolving = False
+        resolved = False
         original_run = LspApplyCompletionCommand.run
+        original_resolve_later = LspSelectCompletionCommand._resolve_later
+        original_resolved_run = LspApplyResolvedCompletionCommand.run
 
         def run(command: LspApplyCompletionCommand, *args: Any, **kwargs: Any) -> None:
             nonlocal applied
             original_run(command, *args, **kwargs)
             applied = True
 
-        with patch.object(LspApplyCompletionCommand, 'run', run):
+        def resolve_later(command: LspSelectCompletionCommand, *args: Any, **kwargs: Any) -> None:
+            nonlocal resolving
+            resolving = True
+            original_resolve_later(command, *args, **kwargs)
+
+        def resolved_run(this: LspApplyResolvedCompletionCommand, *args: Any, **kwargs: Any) -> None:
+            nonlocal resolved
+            original_resolved_run(this, *args, **kwargs)
+            resolved = True
+
+        with patch.object(LspApplyCompletionCommand, 'run', run), \
+                patch.object(LspSelectCompletionCommand, '_resolve_later', resolve_later), \
+                patch.object(LspApplyResolvedCompletionCommand, 'run', resolved_run):
             await self.wait_until_auto_complete_is_visible()
             self.view.run_command(commit_completion_command)
-            await self.wait_until(lambda: applied)
+            await self.wait_until(lambda: applied and (resolved or not resolving))
 
     async def select_completion(self) -> None:
         self.view.run_command('auto_complete')
@@ -406,6 +424,58 @@ class QueryCompletionsTests(CompletionsTestsBase):
             completion_items=[completion_item],
             insert_text='',
             expected_text='import asdf;\nasdf')
+
+    async def test_resolve_is_sent_before_the_change(self) -> None:
+        methods: list[str] = []
+        original_send_payload = self.session.send_payload
+
+        async def send_payload(payload: Any) -> None:
+            if method := payload.get('method'):
+                methods.append(method)
+            await original_send_payload(payload)
+
+        self.session.send_payload = send_payload  # type: ignore[method-assign]
+        self.addCleanup(delattr, self.session, 'send_payload')
+        await self.mock_response("textDocument/completion", [{'label': 'asdf'}])
+        await self.mock_response("completionItem/resolve", {'label': 'asdf'})
+        await self.select_completion()
+        self.assertEqual(self.read_file(), 'asdf')
+        # The change made by the completion is sent after the user stopped typing.
+        await self.wait_until(lambda: 'textDocument/didChange' in methods)
+        # The server resolves the item against the document that it computed the completions for.
+        self.assertLess(methods.index('completionItem/resolve'), methods.index('textDocument/didChange'))
+
+    async def test_typing_while_resolving(self) -> None:
+        self.type('fo;')
+        self.move_cursor(0, 2)
+        await self.await_message("textDocument/didChange")
+        original_apply_resolved = LspSelectCompletionCommand._apply_resolved
+
+        async def apply_resolved(command: LspSelectCompletionCommand, *args: Any, **kwargs: Any) -> None:
+            # The user types after committing the completion, while the item is being resolved.
+            command.view.run_command('insert', {'characters': '.'})
+            await original_apply_resolved(command, *args, **kwargs)
+
+        await self.mock_response("textDocument/completion", [{
+            'label': 'foo',
+            'textEdit': {
+                'newText': 'foo',
+                'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 2}}
+            }
+        }])
+        await self.mock_response("completionItem/resolve", {
+            'label': 'foo',
+            'additionalTextEdits': [
+                {
+                    'newText': 'import foo\n',
+                    'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 0}}
+                },
+            ]
+        })
+        with patch.object(LspSelectCompletionCommand, '_apply_resolved', apply_resolved):
+            await self.select_completion()
+        # The completion was applied before the user typed, and the additional text edit before it.
+        self.assertEqual(self.read_file(), 'import foo\nfoo.;')
 
     async def test_prefix_should_include_the_dollar_sign(self) -> None:
         await self.mock_response(

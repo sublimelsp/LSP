@@ -72,6 +72,13 @@ class LinkedEditingTestCaseBase(TextDocumentTestCase):
         await self.linked_editing.request(self.session, point, version)
         await self.await_message("textDocument/linkedEditingRange")
 
+    async def wait_until_changes_are_recorded(self) -> None:
+        def recorded() -> bool:
+            changes = self.linked_editing._recorded_changes
+            return bool(changes) and changes[-1][0] == self.view.change_count()
+
+        await self.wait_until(recorded)
+
     async def wait_for_text(self, expected: str) -> None:
         await self.wait_until(lambda: self.text() == expected)
 
@@ -155,15 +162,23 @@ class LinkedEditingTestCase(LinkedEditingTestCaseBase):
         self.assertFalse(self.linked_editing.is_active())
 
     async def test_undo_before_response(self) -> None:
+        self.insert_characters(TAGS)
+        await self.await_message("textDocument/didChange")
+        self.set_cursor(4)
+        await self.mock_response("textDocument/linkedEditingRange", TAG_RANGES)
         listener = self.ensure_document_listener_created()
         assert listener
-
-        def edit() -> None:
-            self.insert_characters("x")
-            listener.on_text_command("undo", None)
-            self.view.run_command("undo")
-
-        await self.activate_after_edit(4, edit)
+        self.linked_editing = listener.linked_editing
+        version = self.view.change_count()
+        # Wait until each change is recorded, because ST may report text changes later. The undo action would otherwise
+        # be attributed to the insertion, and the undo would be replayed like a regular edit.
+        self.insert_characters("x")
+        await self.wait_until_changes_are_recorded()
+        listener.on_text_command("undo", None)
+        self.view.run_command("undo")
+        await self.wait_until_changes_are_recorded()
+        await self.linked_editing.request(self.session, 4, version)
+        await self.await_message("textDocument/linkedEditingRange")
         self.assertEqual(self.text(), TAGS)
         self.assertFalse(self.linked_editing.is_active())
 

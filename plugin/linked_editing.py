@@ -112,12 +112,12 @@ class LinkedEditing:
     def ranges(self) -> tuple[sublime.Region, ...]:
         return self._ranges
 
-    def clear(self, *, glue: bool = True) -> None:
+    def clear(self, *, commit_undo: bool = True) -> None:
         """
         Stop linked editing.
 
-        :param      glue:  Whether to glue the undo groups of the edits made while linked editing was active. Must be
-                           `False` after an undo or redo, because the marked undo groups were undone.
+        :param      commit_undo:  Whether to make the edits made while linked editing was active one undo step. Must
+                                  be `False` after an undo or redo, because the marked undo groups were undone.
         """
         if not self._ranges:
             return
@@ -125,12 +125,12 @@ class LinkedEditing:
         self._touched.clear()
         if self._view.is_valid():
             self._view.erase_regions(RegionKey.LINKED_EDITING)
-            if glue:
+            if commit_undo:
                 self._view.run_command("glue_marked_undo_groups")
             self._view.run_command("unmark_undo_groups_for_gluing")
 
-    def glue(self) -> None:
-        """Glue the undo groups of the edits made so far, and keep gluing later edits into a new undo group."""
+    def commit_undo_group(self) -> None:
+        """Make the edits made so far one undo step, and collect later edits into a new undo step."""
         if self._ranges and self._view.is_valid():
             self._view.run_command("glue_marked_undo_groups")
             self._view.run_command("mark_undo_groups_for_gluing")
@@ -145,7 +145,7 @@ class LinkedEditing:
         elif list(self._view.sel()) != self._selection:
             # Undo restores the selection from when the undo groups were marked, so mark them again at the new caret
             # position. Otherwise undoing edits made here would move the caret back to where linked editing started.
-            self.glue()
+            self.commit_undo_group()
 
     async def request(self, session: Session, point: int, version: int) -> None:
         """
@@ -210,7 +210,7 @@ class LinkedEditing:
         if not self._ranges:
             return
         if action in {ChangeEventAction.UNDO, ChangeEventAction.REDO}:
-            self.clear(glue=False)
+            self.clear(commit_undo=False)
             return
         ranges = [(r.a, r.b) for r in self._ranges]
         for change in changes:

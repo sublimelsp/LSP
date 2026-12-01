@@ -482,8 +482,8 @@ class DocumentSyncListener(sublime_aio.ViewEventListener, AbstractViewListener, 
         self.on_post_move_window_async()
 
     def on_pre_save(self) -> None:
-        # Don't glue edits made before saving with edits made after it, so that undo can restore the saved state.
-        self.linked_editing.glue()
+        # Keep edits made before saving apart from edits made after it, so that undo can restore the saved state.
+        self.linked_editing.commit_undo_group()
 
     def on_deactivated(self) -> None:
         # Clones of a view share the buffer, so their linked editing would mirror each other's edits and glue undo
@@ -698,8 +698,8 @@ class DocumentSyncListener(sublime_aio.ViewEventListener, AbstractViewListener, 
     @requires_session
     def on_text_command(self, command_name: str, args: dict[str, Any] | None) -> tuple[str, dict[str, Any]] | None:
         if COMMAND_TO_CHANGE_EVENT_ACTION.get(command_name) in {ChangeEventAction.UNDO, ChangeEventAction.REDO}:
-            # Glue the edits made while linked editing is active before they are undone, so that they're undone at once.
-            self.linked_editing.glue()
+            # Make the edits made while linked editing is active one undo step, so that they're undone at once.
+            self.linked_editing.commit_undo_group()
         if command_name == "auto_complete":
             self._auto_complete_triggered_manually = True
         elif command_name == "show_scope_name" and userprefs().semantic_highlighting:

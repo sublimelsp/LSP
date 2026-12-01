@@ -30,18 +30,43 @@ DEFAULT_WORD_PATTERN = re.compile(r"[^\s<>/\\'\"`=(){}\[\],;]*")
 # The maximum number of recorded text changes, which are replayed when a response arrives after the view changed.
 MAX_RECORDED_CHANGES = 100
 
-# A position in the view, either an offset or a row and a UTF-16 column.
-P = TypeVar('P', int, 'tuple[int, int]')
+# A position in the view. `track_change` works with two kinds of positions:
+#
+# - An offset into the view, which is what `on_text_changed` uses to update the active ranges.
+# - A row and a UTF-16 column, which is what a late response uses. Its ranges are in LSP coordinates and refer to an
+#   older version of the view, so they can't be converted to offsets until the changes made since then are replayed.
+#
+# Both kinds compare correctly with `<` and `==`, which is all that `track_change` needs.
+EditPosition = TypeVar('EditPosition', int, 'tuple[int, int]')
 
 
-def track_change(ranges: list[tuple[P, P]], start: P, end: P, shift: Callable[[P], P], touched: set[int]) -> bool:
+def track_change(
+    ranges: list[tuple[EditPosition, EditPosition]],
+    start: EditPosition,
+    end: EditPosition,
+    shift: Callable[[EditPosition], EditPosition],
+    touched: set[int],
+) -> bool:
     """
-    Update the ranges for a change that replaces the text from `start` to `end`.
+    Update the ranges in place for a change that replaces the text from `start` to `end`.
+
+    Each range is classified by where the change is relative to it. With the range `<div>` from 1 to 4:
+
+    - Before: the change ends before the range starts, so the whole range moves. A deletion or replacement that ends
+      exactly at the start of the range is also before it, for example deleting `<` from 0 to 1.
+    - After: the change starts after the range ends, so the range doesn't move. A deletion or replacement that starts
+      exactly at the end of the range is also after it, for example deleting `>` from 4 to 5.
+    - Inside: the change is within the range, so the end of the range moves and the range is marked as touched. An
+      insertion exactly at the start or end of the range is inside of it, so that typing at either end of a tag name
+      grows the range. This is the reason why the ranges are not tracked with `View.add_regions`.
+    - Anything else partially overlaps the range, for example selecting `<di` and typing over it. Linked editing can't
+      continue then, because it's unclear what the new range should be.
 
     :param      shift:    Maps a position at or after `end` to its position after the change.
     :param      touched:  The indices of the ranges that the change is inside of are added to this set.
 
-    :returns:   `False` if the change partially overlaps a range.
+    :returns:   `False` if the change partially overlaps a range, in which case the ranges are only partially updated
+                and must not be used anymore.
     """
     for i, (a, b) in enumerate(ranges):
         if end < a or (end == a and start < end):
@@ -61,8 +86,18 @@ def track_change(ranges: list[tuple[P, P]], start: P, end: P, shift: Callable[[P
 
 
 def rowcol_shift(change: sublime.TextChange) -> Callable[[tuple[int, int]], tuple[int, int]]:
-    """Return a function that maps a row and UTF-16 column at or after the end of the change to after the change."""
+    r"""
+    Return a function that maps a row and UTF-16 column at or after the end of the change to after the change.
+
+    This is the row and column counterpart of adding the length difference of the change to an offset. A position on
+    the last row of the change keeps its distance to the end of the change, and lands on the last row of the inserted
+    text. A position on a later row only moves by the number of rows that the change added or removed.
+
+    For example, if the change replaces the text from (2, 3) to (2, 5) with `"ab\ncd"`, the inserted text ends at
+    (3, 2). Then (2, 7), which is 2 columns after the end of the change, maps to (3, 4), and (4, 1) maps to (5, 1).
+    """
     lines = change.str.split('\n')
+    # The position where the inserted text ends. Columns are counted in UTF-16 code units, like in LSP.
     end_row = change.a.row + len(lines) - 1
     end_col = (change.a.col_utf16 if len(lines) == 1 else 0) + len(lines[-1].encode('utf-16-le')) // 2
 
@@ -93,6 +128,12 @@ class LinkedEditing:
     current ranges and the range that was edited, whose content is then mirrored into the other ranges. The edits made
     before the response arrived are not glued into the undo group.
 
+    For example, with `<div></div>` and the caret after `<div`, the request is sent and the user types `x` before the
+    response arrives. The response has the ranges (0, 1)-(0, 4) and (0, 7)-(0, 10) for the text without `x`. Replaying
+    the insertion of `x` at (0, 4) grows the first range to (0, 1)-(0, 5) and moves the second range to (0, 8)-(0, 11).
+    The first range is marked as touched, so its content `divx` is mirrored into the second range, and the result is
+    `<divx></divx>`, just like when the response arrived before the user typed.
+
     Unless noted otherwise, the methods of this class must be called on the main thread.
     """
 
@@ -107,8 +148,10 @@ class LinkedEditing:
         # The selection after the last edit, or when the undo groups were last marked. A different selection means that
         # the caret was moved without an edit.
         self._selection: list[sublime.Region] = []
-        # The recent text changes with the change count of the view after them, and the change count of the view
-        # before the oldest recorded change.
+        # The recent text changes, which are replayed for a late response. Each entry is the change count of the view
+        # after a batch of changes, the batch itself, and the action that caused it. `_recorded_since` is the change
+        # count of the view before the oldest recorded batch, so the changes since any change count from
+        # `_recorded_since` onwards are known.
         self._recorded_changes: list[tuple[int, list[sublime.TextChange], ChangeEventAction]] = []
         self._recorded_since = view.change_count()
 
@@ -181,6 +224,15 @@ class LinkedEditing:
         await run_on_main_thread(self._on_response, version, response)
 
     def _on_response(self, version: int, response: LinkedEditingRanges | None) -> None:
+        """
+        Start linked editing with the ranges of the response.
+
+        The ranges of the response are for the view at the change count `version`. If the view changed since then, the
+        changes are replayed to find the current ranges, as described in the class docstring. The response is ignored
+        if the changes can't be replayed, if they edited more than one range, or if the caret is not in a range.
+
+        :param      version:  The change count of the view that the ranges of the response are for.
+        """
         view = self._view
         changes = self._changes_since(version)
         if not view.is_valid() or not response or changes is None:
@@ -198,7 +250,9 @@ class LinkedEditing:
             # Touching ranges are rejected too, because an insertion at their shared boundary would grow both ranges.
             debug("ignoring overlapping or touching linked editing ranges")
             return
-        # The ranges are for the view before the recorded changes. Replay the changes to find the current ranges.
+        # The ranges are for the view before the recorded changes. Replay the changes to find the current ranges. This
+        # is done with rows and UTF-16 columns, because the ranges can't be converted to offsets in the current view
+        # before they are updated for the changes. `touched` collects the ranges that the user edited in the meantime.
         touched: set[int] = set()
         for change in changes:
             start = (change.a.row, change.a.col_utf16)
@@ -206,6 +260,7 @@ class LinkedEditing:
             if not track_change(ranges, start, end, rowcol_shift(change), touched):
                 return
         if len(touched) > 1:
+            # It's unclear which of the edited ranges should be mirrored into the others.
             return
         regions = [sublime.Region(view.text_point_utf16(*a, clamp_column=True),
                                   view.text_point_utf16(*b, clamp_column=True)) for a, b in ranges]
@@ -232,6 +287,10 @@ class LinkedEditing:
             self._sync()
 
     def _record(self, changes: list[sublime.TextChange], action: ChangeEventAction) -> None:
+        """
+        Record a batch of text changes for replaying them on a late response. Only the last `MAX_RECORDED_CHANGES`
+        batches are kept, and a response for an older change count is ignored.
+        """
         self._recorded_changes.append((self._view.change_count(), changes, action))
         if len(self._recorded_changes) > MAX_RECORDED_CHANGES:
             self._recorded_since = self._recorded_changes.pop(0)[0]
@@ -243,7 +302,8 @@ class LinkedEditing:
         """
         if version < self._recorded_since:
             return None
-        # Responses arrive in the order of their versions, so older changes are not needed anymore.
+        # Responses arrive in the order of their versions, so older changes are not needed anymore. The change count of
+        # an entry is the one after its batch, so the batches made after `version` are those with a higher count.
         self._recorded_changes = [entry for entry in self._recorded_changes if entry[0] > version]
         self._recorded_since = version
         changes: list[sublime.TextChange] = []

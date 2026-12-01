@@ -98,6 +98,7 @@ Undo reverts the change in all ranges at once.
 
 While linked editing is active, the linked ranges are highlighted with the style from the `"linked_editing_highlight_style"` setting (`"underline"` by default).
 The highlighting color can be adjusted with a color scheme rule for the `markup.highlight.linked-editing` scope (cyan by default).
+If `"linked_editing_highlight_style"` is set to `"background"`, the highlighting color can be controlled using the "background" property in the color scheme rule.
 
 !!! note
     Linked editing is disabled by default.

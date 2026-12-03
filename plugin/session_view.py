@@ -5,6 +5,7 @@ from ..protocol import DiagnosticSeverity
 from ..protocol import DocumentHighlightKind
 from ..protocol import DocumentUri
 from .core.active_request import ActiveRequest
+from .core.constants import AfterChange
 from .core.constants import ChangeEventAction
 from .core.constants import DIAGNOSTIC_ICON_FLAGS
 from .core.constants import DIAGNOSTIC_TAG_SCOPES
@@ -20,7 +21,6 @@ from .core.views import DIAGNOSTIC_STYLES
 from .core.views import document_highlight_key
 from .core.views import make_command_link
 from .diagnostics import DiagnosticsAnnotationsView
-from .session_buffer import AfterChange
 from .session_buffer import SessionBuffer
 from typing import Any
 from typing import cast
@@ -394,7 +394,7 @@ class SessionView:
     async def on_reload(self) -> None:
         await self.session_buffer.on_reload(self.view)
 
-    async def purge_changes(self, *, after_change: AfterChange = 'now') -> None:
+    async def purge_changes(self, *, after_change: AfterChange = AfterChange.NOW) -> None:
         await self.session_buffer.purge_changes(self.view, after_change=after_change)
 
     async def on_pre_save(self) -> None:

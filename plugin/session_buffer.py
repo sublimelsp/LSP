@@ -34,6 +34,7 @@ from .api import LspPlugin
 from .code_lens import CodeLensCache
 from .code_lens import LspToggleCodeLensesCommand
 from .core.aio import TaskContainer
+from .core.constants import AfterChange
 from .core.constants import AUTO_CLOSE_BRACKETS
 from .core.constants import ChangeEventAction
 from .core.constants import CODE_LENS_ANNOTATION_SCOPE
@@ -83,7 +84,6 @@ from .inlay_hint import inlay_hint_to_phantom
 from dataclasses import dataclass
 from typing import Any
 from typing import cast
-from typing import Literal
 from typing import TYPE_CHECKING
 from typing import TypeVar
 from typing_extensions import deprecated
@@ -96,10 +96,6 @@ import time
 
 if TYPE_CHECKING:
     from .core.promise import Promise
-
-# What `SessionBuffer.purge_changes` does with the requests that follow a change: make them right away, defer them until
-# a later purge, or skip them.
-AfterChange = Literal['now', 'defer', 'skip']
 
 _SemanticTokensParamsT = TypeVar('_SemanticTokensParamsT', SemanticTokensParams, SemanticTokensRangeParams)
 
@@ -189,7 +185,7 @@ class SessionBuffer(TaskContainer):
         self._document_diagnostic_pending_requests: dict[DiagnosticsIdentifier, PendingDocumentDiagnosticRequest | None] = {}  # ruff: ignore[line-too-long]
         self._last_synced_version = 0
         # The version whose follow-up requests were deferred by `purge_changes`. They are made by the next purge with
-        # `after_change='now'`.
+        # `AfterChange.NOW`.
         self._deferred_after_change_version: int | None = None
         self._last_text_change_time = 0.0
         self._diagnostics_debouncer_async = DebouncerNonThreadSafe(self)
@@ -271,7 +267,7 @@ class SessionBuffer(TaskContainer):
     async def _check_did_close(self, view: sublime.View) -> None:
         if self.opened and self.should_notify_did_close():
             self.opened = False
-            await self.purge_changes(view, after_change='skip')
+            await self.purge_changes(view, after_change=AfterChange.SKIP)
             await self.session.notify(did_close(uri=self._last_known_uri))
 
     def get_uri(self) -> DocumentUri | None:
@@ -466,7 +462,7 @@ class SessionBuffer(TaskContainer):
 
     on_reload = on_revert
 
-    async def purge_changes(self, view: sublime.View, *, after_change: AfterChange = 'now') -> None:
+    async def purge_changes(self, view: sublime.View, *, after_change: AfterChange = AfterChange.NOW) -> None:
         """
         Send the pending changes to the server.
 
@@ -474,19 +470,19 @@ class SessionBuffer(TaskContainer):
         current text sooner, like linked editing, send them right away.
 
         :param      after_change:  What to do with the requests that follow a change, see `_on_after_change`. With
-                                   `'now'` they are made right away, also for changes that were sent earlier with
-                                   `'defer'`. With `'defer'` they are made by the next purge with `'now'`, at the latest
-                                   after the user stopped typing. The requests would otherwise be made, and mostly
-                                   cancelled again, on every key press. With `'skip'` they are not made, and requests
-                                   that are still deferred are dropped.
+                                   `NOW` they are made right away, also for changes that were sent earlier with `DEFER`.
+                                   With `DEFER` they are made by the next purge with `NOW`, at the latest after the user
+                                   stopped typing. The requests would otherwise be made, and mostly cancelled again, on
+                                   every key press. With `SKIP` they are not made, and requests that are still deferred
+                                   are dropped.
         """
         if self._pending_changes is None:
-            if after_change == 'defer':
+            if after_change == AfterChange.DEFER:
                 return
             version = self._deferred_after_change_version
             self._deferred_after_change_version = None
-            if after_change == 'now' and version is not None:
-                # The changes were sent with `after_change='defer'`. Make the requests that follow them now.
+            if after_change == AfterChange.NOW and version is not None:
+                # The changes were sent with `AfterChange.DEFER`. Make the requests that follow them now.
                 await self._on_after_change(view, version)
             return
         sync_kind = self.text_sync_kind()
@@ -507,11 +503,11 @@ class SessionBuffer(TaskContainer):
         except MissingUriError:
             return  # we're closing
         await self.session.notify_plugin_on_session_buffer_change(self)
-        if after_change == 'defer':
+        if after_change == AfterChange.DEFER:
             self._deferred_after_change_version = version
             return
         self._deferred_after_change_version = None
-        if after_change == 'now':
+        if after_change == AfterChange.NOW:
             await self._on_after_change(view, version)
 
     async def _on_after_change(self, view: sublime.View, version: int) -> None:

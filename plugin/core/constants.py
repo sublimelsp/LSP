@@ -85,6 +85,17 @@ class RegionKey(StrEnum):
     REFERENCE_HIGHLIGHT = 'lsp_reference_highlight'
 
 
+class AfterChange(IntEnum):
+    """What `SessionBuffer.purge_changes` does with the requests that follow a change."""
+
+    NOW = auto()
+    """Make the requests right away."""
+    DEFER = auto()
+    """Defer the requests until a later purge."""
+    SKIP = auto()
+    """Don't make the requests."""
+
+
 class ChangeEventAction(IntEnum):
     CUT = auto()
     INSERT_NEWLINE = auto()

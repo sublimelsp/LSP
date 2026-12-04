@@ -364,7 +364,8 @@ class LspSelectCompletionCommand(LspTextCommand):
             # additional text edits are assumed to be before the cursor, like an import, so the completion doesn't move
             # them. This is not guaranteed and is a limitation in current implementation.
             self._resolve_later(session, item)
-            item = cast('CompletionItem', {key: value for key, value in item.items() if key != 'command'})
+            item = item.copy()
+            item.pop('command', None)
         is_snippet = item.get("insertTextFormat", InsertTextFormat.PlainText) == InsertTextFormat.Snippet
         if text_edit := item.get("textEdit"):
             # The completion items are committed with the KEEP_PREFIX flag, so before running this command ST rolls the

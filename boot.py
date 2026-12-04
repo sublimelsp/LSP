@@ -10,8 +10,6 @@ from .plugin.code_actions import LspSourceActionCommand
 from .plugin.code_lens import LspCodeLensCommand
 from .plugin.code_lens import LspToggleCodeLensesCommand
 from .plugin.color import LspColorPresentationCommand
-from .plugin.completion import LspApplyCompletionCommand
-from .plugin.completion import LspApplyResolvedCompletionCommand
 from .plugin.completion import LspCommitCompletionWithOppositeInsertMode
 from .plugin.completion import LspResolveDocsCommand
 from .plugin.completion import LspSelectCompletionCommand
@@ -112,9 +110,7 @@ __all__ = (
     "DocumentSyncListener",
     "Listener",
     "LspActivateTreeItemCommand",
-    "LspApplyCompletionCommand",
     "LspApplyDocumentEditCommand",
-    "LspApplyResolvedCompletionCommand",
     "LspApplyTextDocumentEditCommand",
     "LspApplyWorkspaceEditCommand",
     "LspCallHierarchyCommand",

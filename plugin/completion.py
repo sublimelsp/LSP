@@ -355,20 +355,6 @@ class LspSelectCompletionCommand(LspTextCommand):
         item = completion_with_defaults(items[index], item_defaults)
         # The same trigger that the committed ST completion item was created with.
         trigger = completion_item_trigger(item)
-        # The completion items are committed with the KEEP_PREFIX flag, so before running this command ST rolls the
-        # buffer back to its state at the time completions were queried (dropping characters typed while the popup was
-        # open). Resolve the text edit range now, while the buffer matches the document the server computed the
-        # completions for.
-        edit_region: list[int] | None = None
-        if text_edit := item.get('textEdit'):
-            region = range_to_region(self.view, get_text_edit_range(text_edit, reverse_insert_mode=reverse_insert_mode))
-            edit_region = [region.a, region.b]
-        args: dict[str, Any] = {
-            'session_name': session_name,
-            'trigger': trigger,
-            'reverse_insert_mode': reverse_insert_mode,
-            'edit_region': edit_region,
-        }
         session = self.session_by_name(session_name, 'completionProvider.resolveProvider')
         if session and not item.get('additionalTextEdits'):
             # Send the "completionItem/resolve" request before applying the completion, so that the server receives it
@@ -379,7 +365,42 @@ class LspSelectCompletionCommand(LspTextCommand):
             # them. This is not guaranteed and is a limitation in current implementation.
             self._resolve_later(session, item)
             item = cast('CompletionItem', {key: value for key, value in item.items() if key != 'command'})
-        self.view.run_command('lsp_apply_completion', {**args, 'item': item})
+        is_snippet = item.get("insertTextFormat", InsertTextFormat.PlainText) == InsertTextFormat.Snippet
+        if text_edit := item.get("textEdit"):
+            # The completion items are committed with the KEEP_PREFIX flag, so before running this command ST rolls the
+            # buffer back to its state at the time completions were queried (dropping characters typed while the popup
+            # was open). So the buffer matches the document the server computed the completions for.
+            text_edit_region = range_to_region(
+                self.view, get_text_edit_range(text_edit, reverse_insert_mode=reverse_insert_mode))
+            new_text = text_edit["newText"].replace("\r", "")
+            for region in self._translated_regions(text_edit_region):
+                self.view.erase(edit, region)
+            # The text edit range defines what to replace, so the text is inserted without any prefix removal.
+            if is_snippet:
+                self.view.run_command("insert_snippet", {"contents": new_text})
+            else:
+                self.view.run_command("insert", {"characters": new_text})
+        else:
+            new_text = (item.get("insertText") or item["label"]).replace("\r", "")
+            # Without a text edit, let ST remove the prefix the same way it does for a non-KEEP_PREFIX completion item.
+            self.view.run_command('insert_completion', {
+                'trigger': trigger,
+                'completion': new_text,
+                'format': 'snippet' if is_snippet else 'text',
+                'keep_prefix': False,
+            })
+        _apply_additional_edits_and_command(
+            self.view, session_name, item.get('additionalTextEdits'), item.get('command'))
+
+    def _translated_regions(self, edit_region: sublime.Region) -> Generator[sublime.Region, None, None]:
+        selection = self.view.sel()
+        primary_cursor_position = selection[0].b
+        for region in reversed(selection):
+            # For each selection region, apply the same removal as for the "primary" region.
+            # To do that, translate, or offset, the LSP edit region into the non-"primary" regions.
+            # The concept of "primary" is our own, and there is no mention of it in the LSP spec.
+            translation = region.b - primary_cursor_position
+            yield sublime.Region(edit_region.a + translation, edit_region.b + translation)
 
     def _resolve_later(self, session: Session, item: CompletionItem) -> None:
         run_on_asyncio_thread(self._start_resolve, session, item)
@@ -397,84 +418,22 @@ class LspSelectCompletionCommand(LspTextCommand):
         if isinstance(resolved_item, Error):
             debug("Error resolving completion item:", resolved_item)
             resolved_item = item
-        self.view.run_command('lsp_apply_resolved_completion', {
-            'session_name': session.config.name,
-            'additional_edits': resolved_item.get('additionalTextEdits') or [],
-            'command': resolved_item.get('command') or item.get('command'),
+        _apply_additional_edits_and_command(
+            self.view,
+            session.config.name,
+            resolved_item.get('additionalTextEdits'),
+            resolved_item.get('command') or item.get('command'))
+
+
+def _apply_additional_edits_and_command(
+    view: sublime.View, session_name: str, additional_edits: list[TextEdit] | None, command: Command | None
+) -> None:
+    if additional_edits:
+        apply_text_edits(view, additional_edits)
+    if command:
+        debug(f'Running server command "{command}" for view {view.id()}')
+        view.run_command("lsp_execute", {
+            "command_name": command["command"],
+            "command_args": command.get("arguments"),
+            "session_name": session_name
         })
-
-
-class LspApplyCompletionCommand(LspTextCommand):
-
-    def run(
-        self,
-        edit: sublime.Edit,
-        session_name: str,
-        item: CompletionItem,
-        trigger: str,
-        reverse_insert_mode: bool,
-        edit_region: list[int] | None = None
-    ) -> None:
-        is_snippet = item.get("insertTextFormat", InsertTextFormat.PlainText) == InsertTextFormat.Snippet
-        if text_edit := item.get("textEdit"):
-            new_text = text_edit["newText"].replace("\r", "")
-            if edit_region is None:
-                text_edit_region = range_to_region(
-                    self.view, get_text_edit_range(text_edit, reverse_insert_mode=reverse_insert_mode))
-            else:
-                # The region was computed when the completion was selected.
-                text_edit_region = sublime.Region(*edit_region)
-            for region in self._translated_regions(text_edit_region):
-                self.view.erase(edit, region)
-            # The text edit range defines what to replace, so the text is inserted without any prefix removal.
-            if is_snippet:
-                self.view.run_command("insert_snippet", {"contents": new_text})
-            else:
-                self.view.run_command("insert", {"characters": new_text})
-        else:
-            new_text = (item.get("insertText") or item["label"]).replace("\r", "")
-            # Without a text edit, let ST remove the prefix the same way it does for a non-KEEP_PREFIX completion item.
-            self.view.run_command('insert_completion', {
-                'trigger': trigger,
-                'completion': new_text,
-                'format': 'snippet' if is_snippet else 'text',
-                'keep_prefix': False,
-            })
-        if additional_edits := item.get('additionalTextEdits'):
-            apply_text_edits(self.view, additional_edits)
-        if command := item.get("command"):
-            _execute_command(self.view, session_name, command)
-
-    def _translated_regions(self, edit_region: sublime.Region) -> Generator[sublime.Region, None, None]:
-        selection = self.view.sel()
-        primary_cursor_position = selection[0].b
-        for region in reversed(selection):
-            # For each selection region, apply the same removal as for the "primary" region.
-            # To do that, translate, or offset, the LSP edit region into the non-"primary" regions.
-            # The concept of "primary" is our own, and there is no mention of it in the LSP spec.
-            translation = region.b - primary_cursor_position
-            yield sublime.Region(edit_region.a + translation, edit_region.b + translation)
-
-
-class LspApplyResolvedCompletionCommand(LspTextCommand):
-    """
-    Apply the additional text edits and the command of a resolved completion item, after the completion itself was
-    applied by `LspApplyCompletionCommand`.
-    """
-
-    def run(
-        self, edit: sublime.Edit, session_name: str, additional_edits: list[TextEdit], command: Command | None
-    ) -> None:
-        if additional_edits:
-            apply_text_edits(self.view, additional_edits)
-        if command:
-            _execute_command(self.view, session_name, command)
-
-
-def _execute_command(view: sublime.View, session_name: str, command: Command) -> None:
-    debug(f'Running server command "{command}" for view {view.id()}')
-    view.run_command("lsp_execute", {
-        "command_name": command["command"],
-        "command_args": command.get("arguments"),
-        "session_name": session_name
-    })

@@ -7,8 +7,6 @@ from LSP.plugin.completion import completion_trigger_info
 from LSP.plugin.completion import completion_with_defaults
 from LSP.plugin.completion import CompletionTriggerInfo
 from LSP.plugin.completion import format_completion
-from LSP.plugin.completion import LspApplyCompletionCommand
-from LSP.plugin.completion import LspApplyResolvedCompletionCommand
 from LSP.plugin.completion import LspSelectCompletionCommand
 from LSP.protocol import CompletionItem
 from LSP.protocol import CompletionItemDefaults
@@ -64,18 +62,18 @@ class CompletionsTestsBase(TextDocumentTestCase):
         await self.wait_until(self.view.is_auto_complete_visible)
 
     async def commit_completion(self, commit_completion_command: str = "commit_completion") -> None:
-        # The completion is applied by the "lsp_apply_completion" command. When the item is resolved, its additional
-        # text edits are applied later by the "lsp_apply_resolved_completion" command. Neither a change of the change
-        # count nor a "textDocument/didChange" notification can tell when that has happened, because ST's KEEP_PREFIX
-        # rollback modifies the buffer too, so wait for the commands themselves.
+        # The completion is applied by the "lsp_select_completion" command. When the item is resolved, its additional
+        # text edits are applied later, when the response arrives. Neither a change of the change count nor a
+        # "textDocument/didChange" notification can tell when that has happened, because ST's KEEP_PREFIX rollback
+        # modifies the buffer too, so wait for the methods themselves.
         applied = False
         resolving = False
         resolved = False
-        original_run = LspApplyCompletionCommand.run
+        original_run = LspSelectCompletionCommand.run
         original_resolve_later = LspSelectCompletionCommand._resolve_later
-        original_resolved_run = LspApplyResolvedCompletionCommand.run
+        original_apply_resolved = LspSelectCompletionCommand._apply_resolved
 
-        def run(command: LspApplyCompletionCommand, *args: Any, **kwargs: Any) -> None:
+        def run(command: LspSelectCompletionCommand, *args: Any, **kwargs: Any) -> None:
             nonlocal applied
             original_run(command, *args, **kwargs)
             applied = True
@@ -85,14 +83,14 @@ class CompletionsTestsBase(TextDocumentTestCase):
             resolving = True
             original_resolve_later(command, *args, **kwargs)
 
-        def resolved_run(this: LspApplyResolvedCompletionCommand, *args: Any, **kwargs: Any) -> None:
+        async def apply_resolved(command: LspSelectCompletionCommand, *args: Any, **kwargs: Any) -> None:
             nonlocal resolved
-            original_resolved_run(this, *args, **kwargs)
+            await original_apply_resolved(command, *args, **kwargs)
             resolved = True
 
-        with patch.object(LspApplyCompletionCommand, 'run', run), \
+        with patch.object(LspSelectCompletionCommand, 'run', run), \
                 patch.object(LspSelectCompletionCommand, '_resolve_later', resolve_later), \
-                patch.object(LspApplyResolvedCompletionCommand, 'run', resolved_run):
+                patch.object(LspSelectCompletionCommand, '_apply_resolved', apply_resolved):
             await self.wait_until_auto_complete_is_visible()
             self.view.run_command(commit_completion_command)
             await self.wait_until(lambda: applied and (resolved or not resolving))
@@ -1003,7 +1001,7 @@ class FormatCompletionsUnitTests(TestCase):
         self.assertEqual(completion_item_trigger(payload), trigger)
         self.assertEqual(item.annotation, annotation)
         self.assertEqual(item.details, details)
-        # All items are committed with KEEP_PREFIX, and the prefix is removed by "lsp_apply_completion".
+        # All items are committed with KEEP_PREFIX, and the prefix is removed by "lsp_select_completion".
         self.assertEqual(item.flags, sublime.CompletionItemFlags.KEEP_PREFIX)
 
     def test_command_arguments(self) -> None:

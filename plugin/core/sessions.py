@@ -1024,13 +1024,13 @@ class RequestController:
         self._id = req_id
         self._weaksession = weakref.ref(session)
 
-    async def cancel(self) -> int | None:
-        """Cancel this request. Return the request ID."""
+    def cancel(self) -> int | None:
+        """Cancel this request. Return the request ID, or `None` if the request was already cancelled."""
         if self._id is not None:
             if session := self._weaksession():
                 req_id = self._id
                 self._id = None
-                await session.cancel_request(req_id)
+                session.cancel_request(req_id)
                 return req_id
         return None
 
@@ -1067,8 +1067,8 @@ class CancellableRequest(RequestController, Generic[R]):
         try:
             return await self._future
         except asyncio.CancelledError:
-            # When the await was cancelled by the user, cancel the request. Shield it from itself being cancelled.
-            await asyncio.shield(self.cancel())
+            # When the await was cancelled by the user, cancel the request.
+            self.cancel()
             # And then let the cancellation bubble up.
             raise
 
@@ -1078,7 +1078,7 @@ class CancellableRequest(RequestController, Generic[R]):
         However, note that immediately awaiting this object prevents you from ever canceling it.
         When the language server replies with an error, an object of type protocol.Error is returned.
         When the coroutine awaiting the request is cancelled (using task.cancel() or something similar),
-        the cancellation is held off for a bit in order to cancel the request server-side.
+        the request is cancelled as well and a `$/cancelRequest` notification is sent to the server in the background.
         """
         return self._run().__await__()
 
@@ -2863,14 +2863,20 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         request_id = self.send_request_async(request, resolver, lambda x: resolver(Error.from_lsp(x)))
         return (promise, request_id)
 
-    async def cancel_request(self, request_id: int) -> None:
+    def cancel_request(self, request_id: int) -> None:
+        """
+        Cancel a pending request.
+
+        The response handlers are replaced and the error handler is invoked synchronously. The `$/cancelRequest`
+        notification is sent to the server in a scheduled task.
+        """
         if tup := self._response_handlers.get(request_id):
             request, _, error_handler = tup
             # The server may still reply with a regular result, which must not reach the caller anymore.
             self._response_handlers[request_id] = (request, lambda _: None, lambda _: None)
             error_handler({"code": LSPErrorCodes.RequestCancelled, "message": "Request canceled by client"})
             self._invoke_views(request, "on_request_canceled_async", request_id)
-            await self.notify(Notification("$/cancelRequest", {"id": request_id}))
+            self.send_notification_async(Notification("$/cancelRequest", {"id": request_id}))
 
     async def notify(self, notification: Notification[P_contra]) -> None:
         """Send a notification to the server."""

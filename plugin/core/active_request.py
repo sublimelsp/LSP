@@ -4,7 +4,6 @@ from .progress import ProgressReporter
 from .progress import ViewProgressReporter
 from .progress import WindowProgressReporter
 from typing import Any
-from typing import Coroutine
 from typing import TYPE_CHECKING
 from weakref import ref
 import sublime
@@ -48,7 +47,7 @@ class ActiveRequest:
 
             sublime.set_timeout_async(show, 200)
 
-    def cancel(self) -> Coroutine[None, None, int | None]:
+    def cancel(self) -> int | None:
         return self.controller.cancel()
 
     def on_request_canceled_async(self) -> None:

@@ -337,9 +337,7 @@ class DocumentSyncListener(sublime_aio.ViewEventListener, AbstractViewListener, 
                 for sb in self.session_buffers_async('semanticTokensProvider'):
                     if sb.session != session:
                         sb.clear_semantic_tokens_async()
-                        if request := sb.semantic_tokens.pending_response:
-                            self.create_task(request.cancel())
-                            sb.semantic_tokens.pending_response = None
+                        sb.semantic_tokens.cancel()
 
     async def on_session_shutdown(self, session: Session) -> list[Exception]:
         if removed_session := self._session_views.pop(session.config.name, None):

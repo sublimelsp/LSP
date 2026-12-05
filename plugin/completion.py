@@ -12,12 +12,14 @@ from ..protocol import InsertTextFormat
 from ..protocol import MarkedString
 from ..protocol import MarkupContent
 from ..protocol import MarkupKind
+from ..protocol import Position
 from ..protocol import Range
 from ..protocol import TextEdit
 from .core.aio import run_on_asyncio_thread
 from .core.constants import COMPLETION_KINDS
 from .core.constants import MarkdownLangMap
 from .core.edit import apply_text_edits
+from .core.edit import parse_lsp_position
 from .core.logging import debug
 from .core.protocol import Error
 from .core.protocol import Request
@@ -29,6 +31,7 @@ from .core.views import FORMAT_MARKUP_CONTENT
 from .core.views import FORMAT_STRING
 from .core.views import html_wrapper
 from .core.views import minihtml
+from .core.views import offset_to_position
 from .core.views import show_lsp_popup
 from .core.views import text_document_position_params
 from typing import Any
@@ -355,26 +358,31 @@ class LspSelectCompletionCommand(LspTextCommand):
         item = completion_with_defaults(items[index], item_defaults)
         # The same trigger that the committed ST completion item was created with.
         trigger = completion_item_trigger(item)
+        # The completion items are committed with the KEEP_PREFIX flag, so before running this command ST rolls the
+        # buffer back to its state at the time completions were queried (dropping characters typed while the popup was
+        # open). So the buffer matches the document the server computed the completions for.
+        text_edit = item.get("textEdit")
+        if text_edit:
+            text_edit_region = range_to_region(
+                self.view, get_text_edit_range(text_edit, reverse_insert_mode=reverse_insert_mode))
+            erase_regions = list(self._translated_regions(text_edit_region))
+            change_start = min(region.begin() for region in erase_regions)
+        else:
+            erase_regions = []
+            change_start = min(region.begin() for region in self.view.sel())
         session = self.session_by_name(session_name, 'completionProvider.resolveProvider')
         if session and not item.get('additionalTextEdits'):
             # Send the "completionItem/resolve" request before applying the completion, so that the server receives it
             # before the "textDocument/didChange" notification for the completion, and resolves the item against the
             # document that it computed the completions for. The completion is applied right away, without waiting for
-            # the response. The additional text edits and the command are applied when the response arrives. The
-            # additional text edits are assumed to be before the cursor, like an import, so the completion doesn't move
-            # them. This is not guaranteed and is a limitation in current implementation.
-            self._resolve_later(session, item)
+            # the response. The additional text edits and the command are applied when the response arrives.
+            self._resolve_later(session, item, offset_to_position(self.view, change_start))
             item = item.copy()
             item.pop('command', None)
         is_snippet = item.get("insertTextFormat", InsertTextFormat.PlainText) == InsertTextFormat.Snippet
-        if text_edit := item.get("textEdit"):
-            # The completion items are committed with the KEEP_PREFIX flag, so before running this command ST rolls the
-            # buffer back to its state at the time completions were queried (dropping characters typed while the popup
-            # was open). So the buffer matches the document the server computed the completions for.
-            text_edit_region = range_to_region(
-                self.view, get_text_edit_range(text_edit, reverse_insert_mode=reverse_insert_mode))
+        if text_edit:
             new_text = text_edit["newText"].replace("\r", "")
-            for region in self._translated_regions(text_edit_region):
+            for region in erase_regions:
                 self.view.erase(edit, region)
             # The text edit range defines what to replace, so the text is inserted without any prefix removal.
             if is_snippet:
@@ -403,27 +411,38 @@ class LspSelectCompletionCommand(LspTextCommand):
             translation = region.b - primary_cursor_position
             yield sublime.Region(edit_region.a + translation, edit_region.b + translation)
 
-    def _resolve_later(self, session: Session, item: CompletionItem) -> None:
-        run_on_asyncio_thread(self._start_resolve, session, item)
+    def _resolve_later(self, session: Session, item: CompletionItem, change_start: Position) -> None:
+        run_on_asyncio_thread(self._start_resolve, session, item, change_start)
 
-    def _start_resolve(self, session: Session, item: CompletionItem) -> None:
+    def _start_resolve(self, session: Session, item: CompletionItem, change_start: Position) -> None:
         # This runs on the asyncio thread before the change made by the completion is reported to it, so the request is
         # sent before the change.
         request = session.request(Request.resolveCompletionItem(item, self.view))
-        session.create_task(self._apply_resolved(session, request, item))
+        session.create_task(self._apply_resolved(session, request, item, change_start))
 
     async def _apply_resolved(
-        self, session: Session, request: CancellableRequest[CompletionItem], item: CompletionItem
+        self,
+        session: Session,
+        request: CancellableRequest[CompletionItem],
+        item: CompletionItem,
+        change_start: Position
     ) -> None:
         resolved_item = await request
         if isinstance(resolved_item, Error):
             debug("Error resolving completion item:", resolved_item)
             resolved_item = item
+        # The ranges of the additional text edits refer to the document before the completion was applied. The
+        # completion doesn't move the text before the point where it starts changing the buffer, so the edits that end
+        # there, like an import, can be applied as they are. The other edits would end up at a wrong position, so they
+        # are dropped.
+        additional_edits: list[TextEdit] = []
+        for text_edit in resolved_item.get('additionalTextEdits') or []:
+            if parse_lsp_position(text_edit['range']['end']) <= parse_lsp_position(change_start):
+                additional_edits.append(text_edit)
+            else:
+                debug("Dropping an additional text edit after the completion:", text_edit)
         _apply_additional_edits_and_command(
-            self.view,
-            session.config.name,
-            resolved_item.get('additionalTextEdits'),
-            resolved_item.get('command') or item.get('command'))
+            self.view, session.config.name, additional_edits, resolved_item.get('command') or item.get('command'))
 
 
 def _apply_additional_edits_and_command(

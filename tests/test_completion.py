@@ -475,6 +475,34 @@ class QueryCompletionsTests(CompletionsTestsBase):
         # The completion was applied before the user typed, and the additional text edit before it.
         self.assertEqual(self.read_file(), 'import foo\nfoo.;')
 
+    async def test_resolved_additional_edits_after_the_completion_are_dropped(self) -> None:
+        self.type('fo\nbar')
+        self.move_cursor(0, 2)
+        await self.await_message("textDocument/didChange")
+        await self.mock_response("textDocument/completion", [{
+            'label': 'foo',
+            'textEdit': {
+                'newText': 'foo',
+                'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 2}}
+            }
+        }])
+        await self.mock_response("completionItem/resolve", {
+            'label': 'foo',
+            'additionalTextEdits': [
+                {
+                    'newText': 'import foo\n',
+                    'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 0}}
+                },
+                {
+                    'newText': 'x',
+                    'range': {'start': {'line': 1, 'character': 0}, 'end': {'line': 1, 'character': 0}}
+                },
+            ]
+        })
+        await self.select_completion()
+        # The edit after the completion is dropped, because its position refers to the document before the completion.
+        self.assertEqual(self.read_file(), 'import foo\nfoo\nbar')
+
     async def test_prefix_should_include_the_dollar_sign(self) -> None:
         await self.mock_response(
             'textDocument/completion',

@@ -436,11 +436,13 @@ class LspSelectCompletionCommand(LspTextCommand):
         # there, like an import, can be applied as they are. The other edits would end up at a wrong position, so they
         # are dropped.
         additional_edits: list[TextEdit] = []
-        for text_edit in resolved_item.get('additionalTextEdits') or []:
-            if parse_lsp_position(text_edit['range']['end']) <= parse_lsp_position(change_start):
-                additional_edits.append(text_edit)
-            else:
-                debug("Dropping an additional text edit after the completion:", text_edit)
+        if text_edits := resolved_item.get('additionalTextEdits'):
+            completion_start = parse_lsp_position(change_start)
+            for text_edit in text_edits:
+                if parse_lsp_position(text_edit['range']['end']) <= completion_start:
+                    additional_edits.append(text_edit)
+                else:
+                    debug("Dropping an additional text edit after the completion:", text_edit)
         _apply_additional_edits_and_command(
             self.view, session.config.name, additional_edits, resolved_item.get('command') or item.get('command'))
 

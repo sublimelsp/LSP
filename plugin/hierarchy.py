@@ -48,12 +48,12 @@ class HierarchyDataProvider(TreeDataProvider):
     def __init__(
         self,
         weaksession: weakref.ref[Session],
-        request: Callable[[Any], Request[Any, Any]],
+        request_creator: Callable[[Any], Request[Any, Any]],
         request_handler: Callable[[Any], Any],
         root_elements: list[HierarchyItemWrapper]
     ) -> None:
         self.weaksession = weaksession
-        self.request = request
+        self.create_request = request_creator
         self.request_handler = request_handler
         self.root_elements = root_elements
         session = self.weaksession()
@@ -70,7 +70,7 @@ class HierarchyDataProvider(TreeDataProvider):
     @override
     async def children(self, element: HierarchyItemWrapper) -> list[HierarchyItemWrapper]:
         if session := self.weaksession():
-            return self.request_handler(session.request(self.request({'item': element['item']})))
+            return self.request_handler(session.request(self.create_request({'item': element['item']})))
         return []
 
     def get_tree_item(self, element: HierarchyItemWrapper) -> TreeItem:
@@ -98,14 +98,14 @@ def make_data_provider(
     weaksession: weakref.ref[Session], sheet_name: str, direction: int, response: list[HierarchyItemWrapper]
 ) -> HierarchyDataProvider:
     if sheet_name == "Call Hierarchy":
-        request = Request.incomingCalls if direction == 1 else Request.outgoingCalls
+        request_creator = Request.incomingCalls if direction == 1 else Request.outgoingCalls
         handler = incoming_calls_handler if direction == 1 else outgoing_calls_handler
     elif sheet_name == "Type Hierarchy":
-        request = Request.supertypes if direction == 1 else Request.subtypes
+        request_creator = Request.supertypes if direction == 1 else Request.subtypes
         handler = type_hierarchy_handler
     else:
         raise NotImplementedError(f'{sheet_name} not implemented')
-    return HierarchyDataProvider(weaksession, request, handler, response)
+    return HierarchyDataProvider(weaksession, request_creator, handler, response)
 
 
 def incoming_calls_handler(response: list[CallHierarchyIncomingCall] | Error | None) -> list[HierarchyItemWrapper]:

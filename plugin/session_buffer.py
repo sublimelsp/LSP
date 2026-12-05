@@ -147,10 +147,10 @@ class SemanticTokensData:
         self.view_change_count = 0
         self.pending_response: RequestController | None = None
 
-    async def cancel(self) -> None:
+    def cancel(self) -> None:
         if self.pending_response:
             self.pending_response, pending_response = None, self.pending_response
-            await pending_response.cancel()
+            pending_response.cancel()
 
 
 class SessionBuffer(TaskContainer):
@@ -414,7 +414,7 @@ class SessionBuffer(TaskContainer):
             purge = True
         if not purge:
             return
-        self.create_task(self._cancel_pending_requests())
+        self._cancel_pending_requests()
         if (
             userprefs().format_on_type
             and last_change.len_utf16 == 0
@@ -441,14 +441,12 @@ class SessionBuffer(TaskContainer):
 
             self.create_task(maybe_purge_later())
 
-    async def _cancel_pending_requests(self) -> None:
-        for identifier in list(self._document_diagnostic_pending_requests):
-            if pending := self._document_diagnostic_pending_requests[identifier]:
-                await pending.request.cancel()
-                if self._document_diagnostic_pending_requests.get(identifier) is pending:
-                    self._document_diagnostic_pending_requests[identifier] = None
-        if self.semantic_tokens.pending_response:
-            await self.semantic_tokens.cancel()
+    def _cancel_pending_requests(self) -> None:
+        for identifier, pending in self._document_diagnostic_pending_requests.items():
+            if pending:
+                self._document_diagnostic_pending_requests[identifier] = None
+                pending.request.cancel()
+        self.semantic_tokens.cancel()
 
     async def on_revert(self, view: sublime.View) -> None:
         self._pending_changes = None  # Don't bother with pending changes
@@ -690,12 +688,11 @@ class SessionBuffer(TaskContainer):
     ) -> None:
         if version == self._diagnostics_versions.get(identifier, -1) and not forced_update:
             return
-        # Canceling yields to the event loop, so a concurrent task may have started a new request in the meanwhile.
-        while pending := self._document_diagnostic_pending_requests.get(identifier):
+        if pending := self._document_diagnostic_pending_requests.get(identifier):
             if pending.version == version and not forced_update:
                 return
             self._document_diagnostic_pending_requests[identifier] = None
-            await pending.request.cancel()
+            pending.request.cancel()
         try:
             params: DocumentDiagnosticParams = {'textDocument': text_document_identifier(view)}
         except MissingUriError:
@@ -854,9 +851,7 @@ class SessionBuffer(TaskContainer):
             return
         if not self._semantic_highlighting_supported_by_color_scheme:
             return
-        if self.semantic_tokens.pending_response:
-            pending_response, self.semantic_tokens.pending_response = self.semantic_tokens.pending_response, None
-            await pending_response.cancel()
+        self.semantic_tokens.cancel()
         self.semantic_tokens.view_change_count = view.change_count()
         self._reset_pending_refresh(RequestFlags.SEMANTIC_TOKENS)
         try:
@@ -1091,13 +1086,9 @@ class SessionBuffer(TaskContainer):
             return
         for sv in self.session_views:
             if sv.view == view:
-                await asyncio.gather(
-                    *(
+                for data in list(sv.active_requests.values()):
+                    if data.request.method == 'codeLens/resolve':
                         data.cancel()
-                        for data in sv.active_requests.values()
-                        if data.request.method == 'codeLens/resolve'
-                    )
-                )
                 break
         self._reset_pending_refresh(RequestFlags.CODE_LENS)
         code_lenses = await self.session.request(

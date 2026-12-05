@@ -347,9 +347,7 @@ class DocumentSyncListener(sublime_aio.ViewEventListener, AbstractViewListener, 
                 for sb in self.session_buffers_async('semanticTokensProvider'):
                     if sb.session != session:
                         sb.clear_semantic_tokens_async()
-                        if request := sb.semantic_tokens.pending_response:
-                            self.create_task(request.cancel())
-                            sb.semantic_tokens.pending_response = None
+                        sb.semantic_tokens.cancel()
             if session.has_capability(SessionView.LINKED_EDITING_RANGE_PROVIDER_KEY):
                 self.do_linked_editing_ranges_async()
 
@@ -456,7 +454,8 @@ class DocumentSyncListener(sublime_aio.ViewEventListener, AbstractViewListener, 
             request_flags |= RequestFlags.INLAY_HINT
         if session == self.session_async('semanticTokensProvider', 0):
             request_flags |= RequestFlags.SEMANTIC_TOKENS
-        if session == self.session_async('documentOnTypeFormattingProvider', 0):
+        if (selection := self.view.sel()) and \
+                session == self.session_async('documentOnTypeFormattingProvider', selection[0].b):
             request_flags |= RequestFlags.ON_TYPE_FORMATTING
         return request_flags
 

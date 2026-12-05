@@ -1426,6 +1426,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
     ) -> InitializeResult | Error:
         self.working_directory = working_directory
         self._variables = variables
+        self._transport = transport
         if self._plugin_class and issubclass(self._plugin_class, LspPlugin):
             self._plugin = self._plugin_class(weakref.ref(self))
             try:
@@ -1436,7 +1437,6 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
                 raise TimeoutError(
                     f"on_transport_ready did not finish in time ({TRANSPORT_READY_TIMEOUT} seconds)"
                 ) from ex
-        self._transport = transport
         self._transport.start()
         params = get_initialize_params(variables, self._workspace_folders, self.config)
         result = await self.request(Request.initialize(params))

@@ -45,7 +45,7 @@ text_config = ClientConfig(name="textls", selector="text.plain", command=[], tcp
 class IntegerNotZero:  # ruff: ignore[eq-without-hash]
     def __eq__(self, value: object, /) -> bool:
         if not isinstance(value, int):
-            raise TypeError
+            return False
         return value != 0
 
 

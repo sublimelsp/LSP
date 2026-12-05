@@ -436,7 +436,8 @@ class DocumentSyncListener(sublime_aio.ViewEventListener, AbstractViewListener, 
             request_flags |= RequestFlags.INLAY_HINT
         if session == self.session_async('semanticTokensProvider', 0):
             request_flags |= RequestFlags.SEMANTIC_TOKENS
-        if session == self.session_async('documentOnTypeFormattingProvider', 0):
+        if (selection := self.view.sel()) and \
+                session == self.session_async('documentOnTypeFormattingProvider', selection[0].b):
             request_flags |= RequestFlags.ON_TYPE_FORMATTING
         return request_flags
 

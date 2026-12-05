@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-
-from .css import css
 from .aio import run_coroutine
+from .css import css
 from .registry import LspWindowCommand
 from .registry import windows
 from abc import ABC

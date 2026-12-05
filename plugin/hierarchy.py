@@ -11,11 +11,13 @@ from ..protocol import TypeHierarchyPrepareParams
 from .core.constants import SYMBOL_KINDS
 from .core.paths import simple_path
 from .core.protocol import Error
+from .core.protocol import P_contra
+from .core.protocol import R
 from .core.protocol import Request
 from .core.registry import get_position
 from .core.registry import LspTextCommand
 from .core.registry import LspWindowCommand
-from .core.tree_view import new_tree_view_sheet
+from .core.tree_view import create_tree_view_sheet
 from .core.tree_view import TreeDataProvider
 from .core.tree_view import TreeItem
 from .core.views import make_command_link
@@ -24,6 +26,8 @@ from abc import ABC
 from abc import abstractmethod
 from typing import Any
 from typing import Callable
+from typing import cast
+from typing import Generic
 from typing import TYPE_CHECKING
 from typing import Union
 from typing_extensions import override
@@ -43,13 +47,13 @@ class HierarchyItemWrapper(TypedDict, closed=True):
     selectionRange: Range
 
 
-class HierarchyDataProvider(TreeDataProvider):
+class HierarchyDataProvider(TreeDataProvider, Generic[P_contra, R]):
 
     def __init__(
         self,
         weaksession: weakref.ref[Session],
-        request_creator: Callable[[Any], Request[Any, Any]],
-        request_handler: Callable[[Any], Any],
+        request_creator: Callable[[P_contra], Request[P_contra, R]],
+        request_handler: Callable[[R], Any],
         root_elements: list[HierarchyItemWrapper]
     ) -> None:
         self.weaksession = weaksession
@@ -70,7 +74,9 @@ class HierarchyDataProvider(TreeDataProvider):
     @override
     async def children(self, element: HierarchyItemWrapper) -> list[HierarchyItemWrapper]:
         if session := self.weaksession():
-            return self.request_handler(session.request(self.create_request({'item': element['item']})))
+            response = await session.request(self.create_request(cast('P_contra', {'item': element['item']})))
+            if not isinstance(response, Error):
+                return self.request_handler(response)
         return []
 
     def get_tree_item(self, element: HierarchyItemWrapper) -> TreeItem:
@@ -98,14 +104,14 @@ def make_data_provider(
     weaksession: weakref.ref[Session], sheet_name: str, direction: int, response: list[HierarchyItemWrapper]
 ) -> HierarchyDataProvider:
     if sheet_name == "Call Hierarchy":
-        request_creator = Request.incomingCalls if direction == 1 else Request.outgoingCalls
-        handler = incoming_calls_handler if direction == 1 else outgoing_calls_handler
-    elif sheet_name == "Type Hierarchy":
-        request_creator = Request.supertypes if direction == 1 else Request.subtypes
-        handler = type_hierarchy_handler
-    else:
-        raise NotImplementedError(f'{sheet_name} not implemented')
-    return HierarchyDataProvider(weaksession, request_creator, handler, response)
+        if direction == 1:
+            return HierarchyDataProvider(weaksession, Request.incomingCalls, incoming_calls_handler, response)
+        return HierarchyDataProvider(weaksession, Request.outgoingCalls, outgoing_calls_handler, response)
+    if sheet_name == "Type Hierarchy":
+        return HierarchyDataProvider(
+            weaksession, Request.supertypes if direction == 1 else Request.subtypes, type_hierarchy_handler, response
+        )
+    raise NotImplementedError(f'{sheet_name} not implemented')
 
 
 def incoming_calls_handler(response: list[CallHierarchyIncomingCall] | Error | None) -> list[HierarchyItemWrapper]:
@@ -188,7 +194,7 @@ class LspHierarchyCommand(LspTextCommand, ABC):
         elements = [to_hierarchy_data(item) for item in response]
         header = make_header(session.config.name, sheet_name, 1, elements)
         data_provider = make_data_provider(weakref.ref(session), sheet_name, 1, elements)
-        await new_tree_view_sheet(window, sheet_name, data_provider, header)
+        await create_tree_view_sheet(window, sheet_name, data_provider, header)
         open_first(window, session.config.name, elements)
 
 
@@ -202,7 +208,7 @@ class LspHierarchyToggleCommand(LspWindowCommand):
             return
         header = make_header(session_name, sheet_name, direction, root_elements)
         data_provider = make_data_provider(weakref.ref(session), sheet_name, direction, root_elements)
-        await new_tree_view_sheet(self.window, sheet_name, data_provider, header)
+        await create_tree_view_sheet(self.window, sheet_name, data_provider, header)
         open_first(self.window, session.config.name, root_elements)
 
 

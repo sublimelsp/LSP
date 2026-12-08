@@ -268,7 +268,12 @@ class WindowManager(Manager, WindowConfigChangeListener, ViewStatusHandler):
                     # OK, this session is already initialized for this view.
                     session.config.set_view_status(listener.view, "")
                     return await self._attach_session(listener, session)
-            config = ClientConfig.from_config(config, {})
+            # A start that waited for the lock may hold an outdated config: an earlier start of the same config may
+            # have failed and disabled it, or the config may have been changed or removed in the meantime.
+            current_config = self._config_manager.get_config(config.name)
+            if not current_config or not current_config.enabled:
+                return None
+            config = ClientConfig.from_config(current_config, {})
             config.set_view_status_handler(self)
             try:
                 workspace_folders = sorted_workspace_folders(self._workspace.folders, file_path)

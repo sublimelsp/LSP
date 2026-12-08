@@ -249,30 +249,30 @@ class WindowManager(Manager, WindowConfigChangeListener, ViewStatusHandler):
         # Counted from the call on, since a start can wait for the lock while another session is started.
         self._starting_count += 1
         try:
-            return await self._start(config, listener)
+            return await self._start(config.name, listener)
         finally:
             self._starting_count -= 1
 
-    async def _start(self, config: ClientConfig, listener: AbstractViewListener) -> Session | None:
+    async def _start(self, config_name: str, listener: AbstractViewListener) -> Session | None:
         if not self._start_lock:
             self._start_lock = asyncio.Lock()
         async with self._start_lock:
+            # Look the config up only once the lock is held: while a start waits for the lock, an earlier start of the
+            # same config may fail and disable it, or the config may be changed or removed.
+            current_config = self._config_manager.get_config(config_name)
+            if not current_config or not current_config.enabled:
+                return None
             file_path = listener.view.file_name() or ''
             inside = self._workspace.contains(file_path)
             for session in list(self._sessions):
                 if (
-                    session.config.name == config.name
+                    session.config.name == current_config.name
                     and not session.exiting
                     and session.handles_path(file_path, inside)
                 ):
                     # OK, this session is already initialized for this view.
                     session.config.set_view_status(listener.view, "")
                     return await self._attach_session(listener, session)
-            # A start that waited for the lock may hold an outdated config: an earlier start of the same config may
-            # have failed and disabled it, or the config may have been changed or removed in the meantime.
-            current_config = self._config_manager.get_config(config.name)
-            if not current_config or not current_config.enabled:
-                return None
             config = ClientConfig.from_config(current_config, {})
             config.set_view_status_handler(self)
             try:

@@ -105,6 +105,11 @@ class WindowConfigManager:
             for name, config in project_settings.items():
                 if updated_config_names is not None and name not in updated_config_names:
                     continue
+                # Only an entry that can start a server is a project-only config. Any other entry is either an LSP
+                # setting (like "formatters") or overrides for a config that is not registered at the moment (for
+                # example a helper package that is disabled while Package Control upgrades it).
+                if not isinstance(config, dict) or ("command" not in config and "tcp_port" not in config):
+                    continue
                 if name in self._disabled_for_session:
                     config["enabled"] = False
                 try:

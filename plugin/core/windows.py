@@ -257,8 +257,7 @@ class WindowManager(Manager, WindowConfigChangeListener, ViewStatusHandler):
         if not self._start_lock:
             self._start_lock = asyncio.Lock()
         async with self._start_lock:
-            # Look the config up only once the lock is held: while a start waits for the lock, an earlier start of the
-            # same config may fail and disable it, or the config may be changed or removed.
+            # The config may have changed or get removed while waiting for the lock.
             current_config = self._config_manager.get_config(config_name)
             if not current_config or not current_config.enabled:
                 return None

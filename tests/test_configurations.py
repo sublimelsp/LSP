@@ -201,6 +201,40 @@ class WindowConfigManagerTests(ViewTestCase):
         change_listener.on_server_settings_changed.assert_not_called()
         self.assertNotIn(config.name, manager.all)
 
+    def test_global_config_removed_with_project_overrides(self) -> None:
+        change_listener = WindowConfigChangeTestListener()
+        change_listener.on_configs_changed = MagicMock()
+        change_listener.on_server_settings_changed = MagicMock()
+        project_data = {"settings": {"LSP": {TEST_CONFIG.name: {"enabled": True, "selector": "text.plain"}}}}
+        # Like `sublime.Window.project_data`, return a new copy on every call.
+        self.window.project_data = MagicMock(side_effect=lambda: deepcopy(project_data))
+        config = ClientConfig.from_config(TEST_CONFIG, {})
+        global_configs = {config.name: config}
+        manager = WindowConfigManager(self.window, global_configs)
+        stored_config = manager.all[config.name]
+        manager.add_change_listener(change_listener)
+        # The overrides alone can't start a server, so they must not turn into a project-only config.
+        global_configs.pop(config.name)
+        manager.update()
+        change_listener.on_configs_changed.assert_called_once_with([stored_config])
+        change_listener.on_server_settings_changed.assert_not_called()
+        self.assertNotIn(config.name, manager.all)
+
+    def test_project_entries_that_cannot_start_a_server_are_ignored(self) -> None:
+        self.window.project_data = MagicMock(return_value={
+            "settings": {
+                "LSP": {
+                    "unregistered-plugin": {"enabled": True, "selector": "text.plain"},
+                    "formatters": {"text.plain": "unregistered-plugin"},
+                    "show_diagnostics_panel_on_save": 0,
+                    "tcp-server": {"enabled": True, "selector": "text.plain", "tcp_port": 1234},
+                    PROJECT_TEST_CONFIG_NAME: deepcopy(PROJECT_TEST_CONFIG),
+                }
+            }
+        })
+        manager = WindowConfigManager(self.window, {})
+        self.assertEqual(set(manager.all), {"tcp-server", PROJECT_TEST_CONFIG_NAME})
+
     def test_project_update(self) -> None:
         change_listener = WindowConfigChangeTestListener()
         change_listener.on_configs_changed = MagicMock()

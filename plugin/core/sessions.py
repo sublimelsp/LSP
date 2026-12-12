@@ -1148,6 +1148,8 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         self.request_id = 0  # Our request IDs are always integers.
         self._logger = logger
         self._response_handlers: dict[str | int, tuple[Request[Any, Any], Callable[[Any], None], Callable[[ResponseError], None]]] = {}  # ruff: ignore[line-too-long]
+        # IDs of requests whose payload has not been written to the transport yet.
+        self._unsent_request_ids: set[int] = set()
         self.config = config
         self.config_status_message = ''
         self.manager = weakref.ref(manager)
@@ -2715,6 +2717,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         for _request, _result_handler, error_handler in self._response_handlers.values():
             error_handler(Error(ErrorCodes.InternalError, "transport closed").to_lsp())
         self._response_handlers.clear()
+        self._unsent_request_ids.clear()
         if self._plugin:
             if isinstance(self._plugin, LspPlugin):
                 self._plugin.on_session_end_async(exit_code, exception)
@@ -2766,10 +2769,14 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
 
         self._response_handlers[request_id] = (r, on_result, on_error)
         self._invoke_views(r, "on_request_started_async", result, r)
+        self._unsent_request_ids.add(request_id)
         self.create_task(self._send_request_payload(request_id, r))
         return result
 
     async def _send_request_payload(self, request_id: int, r: Request[P_contra, R]) -> None:
+        if request_id not in self._unsent_request_ids:
+            # The request was cancelled before it was sent.
+            return
         try:
             if self._plugin and isinstance(self._plugin, AbstractPlugin):
                 self._plugin.on_pre_send_request_async(request_id, r)
@@ -2781,10 +2788,15 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         except Exception as ex:
             # Don't leave the caller waiting for a response to a request that is never sent.
             exception_log(f"Error in plugin hook before sending request {r.method}", ex)
+            self._unsent_request_ids.discard(request_id)
             if handlers := self._response_handlers.pop(request_id, None):
                 self._invoke_views(r, "on_request_finished_async", request_id)
                 handlers[2](Error.from_exception(ex).to_lsp())
             return
+        if request_id not in self._unsent_request_ids:
+            # The request was cancelled while the plugin hook was running.
+            return
+        self._unsent_request_ids.discard(request_id)
         self._logger.outgoing_request(request_id, r.method, r.params)
         await self.send_payload(r.to_payload(request_id))
 
@@ -2876,15 +2888,25 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         Cancel a pending request.
 
         The response handlers are replaced and the error handler is invoked synchronously. The `$/cancelRequest`
-        notification is sent to the server in a scheduled task.
+        notification is sent to the server in a scheduled task. If the request has not been sent to the server yet,
+        then it is never sent, and neither is the `$/cancelRequest` notification.
         """
         if tup := self._response_handlers.get(request_id):
             request, _, error_handler = tup
-            # The server may still reply with a regular result, which must not reach the caller anymore.
-            self._response_handlers[request_id] = (request, lambda _: None, lambda _: None)
+            sent = request_id not in self._unsent_request_ids
+            if sent:
+                # The server may still reply with a regular result, which must not reach the caller anymore.
+                self._response_handlers[request_id] = (request, lambda _: None, lambda _: None)
+            else:
+                # The server will never reply to a request that it never received.
+                self._unsent_request_ids.discard(request_id)
+                del self._response_handlers[request_id]
             error_handler({"code": LSPErrorCodes.RequestCancelled, "message": "Request canceled by client"})
             self._invoke_views(request, "on_request_canceled_async", request_id)
-            self.send_notification_async(Notification("$/cancelRequest", {"id": request_id}))
+            if sent:
+                self.send_notification_async(Notification("$/cancelRequest", {"id": request_id}))
+            else:
+                self._invoke_views(request, "on_request_finished_async", request_id)
 
     async def notify(self, notification: Notification[P_contra]) -> None:
         """Send a notification to the server."""

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from .setup import TextDocumentTestCase
 from .test_single_document import TEST_FILE_PATH
+from LSP.plugin import Notification
 from LSP.plugin import Request
 from LSP.plugin.core.protocol import Error
 from LSP.plugin.core.protocol import Point
@@ -59,15 +60,33 @@ def range_from_points(start: Point, end: Point) -> Range:
 class DiagnosticsTestCase(TextDocumentTestCase):
 
     async def test_ignore_result_of_cancelled_request(self) -> None:
-        method = 'textDocument/diagnostic'
-        await self.mock_response(method, {'kind': 'full', 'items': []})
-        request = self.session.request(Request(method, {'textDocument': {'uri': TEST_FILE_URI}}))
+        # The test server replies to this request only after it receives a "test/unblock" message.
+        request = self.session.request(Request('$test/getReceived', {'method': 'test/unblock'}))
+        request_id = request.id
+        # Cancel only after the request has been sent, so that the server receives it and replies later.
+        await self.wait_until(lambda: request_id not in self.session._unsent_request_ids)
         request.cancel()
         response = await request
         self.assertIsInstance(response, Error)
         self.assertEqual(response.code, LSPErrorCodes.RequestCancelled)
+        self.assertIn(request_id, self.session._response_handlers)
         # The late reply of the server must be swallowed without any side effects.
-        await self.await_message(method)
+        await self.session.notify(Notification('test/unblock', {}))
+        await self.wait_until(lambda: request_id not in self.session._response_handlers)
+
+    async def test_request_cancelled_before_sending_is_never_sent(self) -> None:
+        method = 'test/neverSent'
+        await self.mock_response(method, 'reply')
+        request = self.session.request(Request(method, {}))
+        request_id = request.id
+        request.cancel()
+        response = await request
+        self.assertIsInstance(response, Error)
+        self.assertEqual(response.code, LSPErrorCodes.RequestCancelled)
+        self.assertNotIn(request_id, self.session._response_handlers)
+        # Had the request reached the server, the server would have used up the mocked response.
+        unused = await self.get_and_clear_unused_mock_responses()
+        self.assertEqual(unused['responses'], [[method, 'reply']])
 
     async def test_clear_diagnostics_immediately_after_change(self) -> None:
         # Trigger specific sequence of events:

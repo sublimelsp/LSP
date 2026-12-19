@@ -14,6 +14,7 @@ from LSP.plugin.core.types import ClientConfig
 from LSP.plugin.core.workspace import WorkspaceFolder
 from LSP.protocol import Diagnostic
 from LSP.protocol import DocumentUri
+from LSP.protocol import ErrorCodes
 from LSP.protocol import FileCreate
 from LSP.protocol import FileDelete
 from LSP.protocol import FileRename
@@ -359,7 +360,7 @@ class PreSendHookPlugin(LspPlugin):
             raise self.error
 
 
-class SessionRequestCancellationTest(SublimeAioTestCase):
+class SessionRequestTest(SublimeAioTestCase):
 
     def _create_session(self) -> tuple[Session, AsyncMock, MagicMock]:
         manager = MockManager(sublime.active_window())
@@ -450,3 +451,29 @@ class SessionRequestCancellationTest(SublimeAioTestCase):
         self.assertNotIn(request_id, session._pending_requests)
         session_view.on_request_canceled_async.assert_called_once_with(request_id)
         session_view.on_request_finished_async.assert_called_once_with(request_id)
+
+    async def test_transport_close_finishes_pending_requests(self) -> None:
+        session, transport, session_view = self._create_session()
+        sent = session.request(Request("sent", {}))
+        cancelled = session.request(Request("cancelled", {}))
+        sent_id = sent.id
+        cancelled_id = cancelled.id
+        await self._wait_for_tasks(session)
+        cancelled.cancel()
+        await self._wait_for_tasks(session)
+        unsent = session.request(Request("unsent", {}))
+        unsent_id = unsent.id
+        session_view.on_request_finished_async.assert_not_called()
+        await session.on_transport_close(0, None)
+        self.assertEqual(session._response_handlers, {})
+        for request in (sent, unsent):
+            response = await request
+            self.assertIsInstance(response, Error)
+            assert isinstance(response, Error)
+            self.assertEqual(response.code, ErrorCodes.InternalError)
+        self._assert_cancelled(await cancelled)
+        # Every request finishes exactly once, also the one that was cancelled but whose reply never arrived.
+        finished_ids = [call.args[0] for call in session_view.on_request_finished_async.call_args_list]
+        self.assertCountEqual(finished_ids, [sent_id, cancelled_id, unsent_id])
+        await self._wait_for_tasks(session)
+        self.assertEqual(self._sent_methods(transport), ["sent", "cancelled", "$/cancelRequest"])

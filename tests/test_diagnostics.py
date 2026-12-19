@@ -62,7 +62,7 @@ class DiagnosticsTestCase(TextDocumentTestCase):
         method = 'textDocument/diagnostic'
         await self.mock_response(method, {'kind': 'full', 'items': []})
         request = self.session.request(Request(method, {'textDocument': {'uri': TEST_FILE_URI}}))
-        await request.cancel()
+        request.cancel()
         response = await request
         self.assertIsInstance(response, Error)
         self.assertEqual(response.code, LSPErrorCodes.RequestCancelled)

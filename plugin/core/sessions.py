@@ -2810,6 +2810,9 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         if is_cancelled():
             # The request was cancelled while the plugin hook was running.
             return
+        # Nothing below may suspend before the transport has written the payload: `send_payload` reaches the write
+        # without yielding to the event loop. Otherwise, a cancellation in between would send `$/cancelRequest` for a
+        # request that hasn't been written yet.
         pending.sent = True
         self._logger.outgoing_request(request_id, r.method, r.params)
         await self.send_payload(r.to_payload(request_id))

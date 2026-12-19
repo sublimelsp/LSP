@@ -92,7 +92,7 @@ Global LSP settings (which currently are `lsp_format_on_save`, `lsp_format_on_pa
 }
 ```
 
-Also global language server settings can be added or overridden per-project by adding an `LSP` object within the `settings` object. A new server configurations can be added there or existing global configurations can be overridden (either fully or partially). Those can override server configurations defined within the `clients` key in `LSP.sublime-settings` or those provided by external helper packages.
+Also global language server settings can be added or overridden per-project by adding an `LSP` object within the `settings` object. A new server configurations can be added there or existing global configurations can be overridden (either fully or partially). Those can override server configurations defined within the `clients` key in `LSP.sublime-settings` or those provided by external helper packages. A new server configuration needs a `command` or a `tcp_port`; an entry without either only overrides a global configuration of the same name and has no effect while that configuration doesn't exist (for example while its helper package is disabled).
 
 > **Note**: The `settings` and `initialization_options` objects for server configurations will be merged with globally defined server configurations so it's possible to override only certain properties from those objects.
 

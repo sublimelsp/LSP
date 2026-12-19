@@ -186,7 +186,7 @@ class APIHandler:
         self.handler_attr_map: dict[str, str] = {}
         self._command_handler_map: dict[str, str] = {}
         self._uri_handler_map: dict[str, str] = {}
-        self._request_middleware_map: dict[tuple[str, str], str] = {}
+        self._request_middleware_map: dict[tuple[str | None, str], str] = {}
         for name, value in inspect.getmembers(self, inspect.ismethod):
             if hasattr(value, HANDLER_MARKER):
                 self.handler_attr_map[method2attr(getattr(value, HANDLER_MARKER))] = name
@@ -207,7 +207,13 @@ class APIHandler:
             return getattr(self, handler_name)
         return None
 
-    def get_request_middleware(self, session_name: str, method: str) -> RequestMiddleware | None:
+    def get_request_middleware(self, session_name: str | None, method: str) -> RequestMiddleware | None:
+        """
+        Get the request middleware for the given session and method.
+
+        :param      session_name:   The name of the session, or `None` for the session that the plugin handles.
+        :param      method:         The LSP request method name.
+        """
         if handler_name := self._request_middleware_map.get((session_name, method)):
             return getattr(self, handler_name)
         return None
@@ -338,14 +344,20 @@ def uri_handler(scheme: str) -> Callable[[UriHandlerForDecorator], UriHandlerFor
 
 
 def request_middleware(
-    method: str, *, session: str
+    method: str, *, session: str | None = None
 ) -> Callable[[RequestMiddlewareForDecorator], RequestMiddlewareForDecorator]:
     """
-    Decorator to mark a coroutine method as a middleware for requests that LSP sends to another session.
+    Decorator to mark a coroutine method as a middleware for requests that LSP sends to a session.
 
-    Use it when a server has to take part in the requests of another server, for example to complete the edits of a
-    rename. The middleware applies to the requests of every session with the given name in the same window, whoever
-    sends them: LSP itself or a plugin. The plugin's own session must be running for the middleware to apply.
+    Without `session`, the middleware applies to the requests of the session that the plugin handles, from the
+    `initialize` request on. Use it when a request and its response belong together, for example to answer a request
+    without the server, or to change its result based on its params.
+
+    With `session`, the middleware applies to the requests of every session with that name in the same window. Use it
+    when a server has to take part in the requests of another server, for example to complete the edits of a rename.
+    It applies only while the plugin's own session is running.
+
+    Either way, it applies to every request of the session, whoever sends it: LSP itself or a plugin.
 
     The coroutine method is called with the params of the request, the view of the request (if any) and `next_`, which
     sends the request with the given params further down the chain and returns its result, or an `Error`. The method
@@ -356,10 +368,11 @@ def request_middleware(
     - change the result that `next_` returned,
     - return or raise an `Error`, which the sender receives as the error of the request.
 
-    `next_` may be called at most once. When several plugins register a middleware for the same request, they are
-    chained in the order of their sessions in the window. The middleware runs before the `on_pre_send_request` hook
-    of the plugin that handles the session. When the request is cancelled, the task that runs the middleware is
-    cancelled as well, together with any request that the middleware awaits.
+    `next_` may be called at most once. When several plugins register a middleware for the same request, the
+    middlewares of other sessions' plugins come first, in the order of their sessions in the window, and the middleware
+    of the session's own plugin comes last, so that it sees the params that are sent to its server. All of them run
+    before the `on_pre_send_request` hook of the session's own plugin. When the request is cancelled, the task that
+    runs the middlewares is cancelled as well, together with any request that a middleware awaits.
 
     Usage:
         ```py
@@ -374,7 +387,8 @@ def request_middleware(
         ```
 
     :param      method:     The LSP request method name (e.g., 'textDocument/rename').
-    :param      session:    The name of the session whose requests are handled (e.g., 'LSP-tsgo').
+    :param      session:    The name of the session whose requests are handled (e.g., 'LSP-tsgo'), or `None` for the
+                            session that the plugin handles.
     :returns:   A decorator that registers the coroutine function as a request middleware.
     """
 

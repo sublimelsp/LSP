@@ -2806,13 +2806,21 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         return result
 
     def _get_request_middlewares(self, method: str) -> list[RequestMiddleware]:
-        """The middlewares that the plugins of the sessions in this window registered for this session and method."""
-        if not (manager := self.manager()):
-            return []
-        return [
-            middleware for session in manager.get_sessions() if not session.exiting and session.plugin
-            and (middleware := session.plugin.get_request_middleware(self.config.name, method))
-        ]
+        """
+        The middlewares that plugins registered for this session and method: those of the plugins of the other sessions
+        in this window, and then that of this session's plugin, which applies even before the manager has the session.
+        """
+        middlewares: list[RequestMiddleware] = []
+        if manager := self.manager():
+            middlewares.extend(
+                middleware for session in manager.get_sessions()
+                if session is not self and not session.exiting and session.plugin
+                and (middleware := session.plugin.get_request_middleware(self.config.name, method))
+            )
+        if self._plugin and (middleware := self._plugin.get_request_middleware(None, method)
+                             or self._plugin.get_request_middleware(self.config.name, method)):
+            middlewares.append(middleware)
+        return middlewares
 
     async def _send_request_through_middlewares(
         self, request_id: int, pending: _PendingRequest, middlewares: list[RequestMiddleware]

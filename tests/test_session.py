@@ -505,6 +505,14 @@ class MiddlewarePlugin(LspPlugin):
         return await result if inspect.isawaitable(result) else result
 
 
+class OwnMiddlewarePlugin(MiddlewarePlugin):
+    """A plugin with a middleware for the requests of its own session."""
+
+    @request_middleware('custom/request')
+    async def on_own_custom_request(self, params: Any, view: sublime.View | None, next_: NextRequest) -> Any:
+        return await self.on_custom_request(params, view, next_)
+
+
 class SessionRequestMiddlewareTest(SublimeAioTestCase):
 
     def setUp(self) -> None:
@@ -526,6 +534,11 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
         session._plugin = plugin
         self.manager.mock_sessions.append(session)
         return plugin
+
+    def set_own_plugin(self, plugin_class: type[MiddlewarePlugin], middleware: Middleware) -> None:
+        plugin = plugin_class(weakref.ref(self.session))
+        plugin.middleware = middleware
+        self.session._plugin = plugin
 
     def sent_payloads(self) -> list[dict[str, Any]]:
         return [call.args[0] for call in self.transport.send.await_args_list]
@@ -725,3 +738,46 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
         assert isinstance(result, Error)
         self.assertEqual(result.code, ErrorCodes.InternalError)
         self.assert_finished_once(request.id)
+
+    async def test_own_session(self) -> None:
+        async def middleware(params: Any, next_: NextRequest) -> Any:
+            return [*await next_([*params, 'own']), 'own']
+
+        self.set_own_plugin(OwnMiddlewarePlugin, middleware)
+        request = self.session.request(Request('custom/request', []))
+        await self.settle()
+        # The session is also in the manager, but its middleware runs once.
+        self.assertEqual(self.sent_payloads()[0]['params'], ['own'])
+        await self.session.on_payload({'jsonrpc': '2.0', 'id': request.id, 'result': ['server']})
+        self.assertEqual(await request, ['server', 'own'])
+
+    async def test_own_session_named(self) -> None:
+        async def middleware(params: Any, next_: NextRequest) -> Any:
+            return await next_([*params, 'own'])
+
+        self.set_own_plugin(MiddlewarePlugin, middleware)
+        self.session.request(Request('custom/request', []))
+        await self.settle()
+        self.assertEqual(self.sent_payloads()[0]['params'], ['own'])
+
+    async def test_own_session_while_starting(self) -> None:
+        def middleware(_params: Any, _next: NextRequest) -> Any:
+            return 'own'
+
+        # The manager doesn't have a session before the response to `initialize`.
+        self.manager.mock_sessions.remove(self.session)
+        self.set_own_plugin(OwnMiddlewarePlugin, middleware)
+        self.assertEqual(await self.session.request(Request('custom/request', {})), 'own')
+
+    async def test_own_session_last(self) -> None:
+        async def other(params: Any, next_: NextRequest) -> Any:
+            return await next_([*params, 'other'])
+
+        async def own(params: Any, next_: NextRequest) -> Any:
+            return await next_([*params, 'own'])
+
+        self.set_own_plugin(OwnMiddlewarePlugin, own)
+        self.add_plugin(other)
+        self.session.request(Request('custom/request', []))
+        await self.settle()
+        self.assertEqual(self.sent_payloads()[0]['params'], ['other', 'own'])

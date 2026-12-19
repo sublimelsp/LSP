@@ -64,7 +64,7 @@ class DiagnosticsTestCase(TextDocumentTestCase):
         request = self.session.request(Request('$test/getReceived', {'method': 'test/unblock'}))
         request_id = request.id
         # Cancel only after the request has been sent, so that the server receives it and replies later.
-        await self.wait_until(lambda: request_id not in self.session._unsent_request_ids)
+        await self.wait_until(lambda: self.session._response_handlers[request_id].sent)
         request.cancel()
         response = await request
         self.assertIsInstance(response, Error)

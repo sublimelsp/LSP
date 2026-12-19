@@ -4,11 +4,13 @@ from .api import AbstractPlugin
 from .api import command_handler
 from .api import IsApplicableContext
 from .api import LspPlugin
+from .api import NextRequest
 from .api import notification_handler
 from .api import OnPreStartContext
 from .api import PluginStartError
 from .api import register_plugin
 from .api import request_handler
+from .api import request_middleware
 from .api import unregister_plugin
 from .api import uri_handler
 from .core.aio import PortableTimeoutError
@@ -87,6 +89,7 @@ __all__ = [
     'LspTextCommand',
     'LspWindowCommand',
     'MarkdownLangMap',
+    'NextRequest',
     'Notification',
     'OnPreStartContext',
     'PackagedTask',
@@ -121,6 +124,7 @@ __all__ = [
     'register_file_watcher_implementation',
     'register_plugin',
     'request_handler',
+    'request_middleware',
     'run_coroutine',
     'run_on_asyncio_thread',
     'run_on_threadpool',

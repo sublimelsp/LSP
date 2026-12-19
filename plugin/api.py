@@ -52,6 +52,7 @@ if TYPE_CHECKING:
 HANDLER_MARKER = '__HANDLER_MARKER'
 COMMAND_HANDLER_MARKER = '__COMMAND_HANDLER_MARKER'
 URI_HANDLER_MARKER = '__URI_HANDLER_MARKER'
+REQUEST_MIDDLEWARE_MARKER = '__REQUEST_MIDDLEWARE_MARKER'
 
 # P represents the parameters *after* the 'self' argument
 P = TypeVar('P', bound=LSPAny)
@@ -63,6 +64,10 @@ UriHandler = Callable[['DocumentUri', sublime.NewFileFlags], 'Awaitable[sublime.
 # implementation happy. I couldn't find a better way (Concatenate and ParamSpec don't seem to help here).
 UriHandlerForDecorator = Callable[[Any, 'DocumentUri', sublime.NewFileFlags], 'Awaitable[sublime.Sheet | None]']
 PostResponseCallback = Callable[[], None]
+NextRequest = Callable[[Any], 'Awaitable[Any]']
+"""Sends a request with the given params further down the middleware chain and returns its result or `Error`."""
+RequestMiddleware = Callable[[Any, 'sublime.View | None', NextRequest], 'Awaitable[Any]']
+RequestMiddlewareForDecorator = Callable[[Any, Any, 'sublime.View | None', NextRequest], 'Awaitable[Any]']
 RequestHandlerResponse = Union[R, Tuple[R, PostResponseCallback]]
 
 
@@ -181,6 +186,7 @@ class APIHandler:
         self.handler_attr_map: dict[str, str] = {}
         self._command_handler_map: dict[str, str] = {}
         self._uri_handler_map: dict[str, str] = {}
+        self._request_middleware_map: dict[tuple[str, str], str] = {}
         for name, value in inspect.getmembers(self, inspect.ismethod):
             if hasattr(value, HANDLER_MARKER):
                 self.handler_attr_map[method2attr(getattr(value, HANDLER_MARKER))] = name
@@ -188,6 +194,8 @@ class APIHandler:
                 self._command_handler_map[getattr(value, COMMAND_HANDLER_MARKER)] = name
             elif hasattr(value, URI_HANDLER_MARKER):
                 self._uri_handler_map[getattr(value, URI_HANDLER_MARKER)] = name
+            elif hasattr(value, REQUEST_MIDDLEWARE_MARKER):
+                self._request_middleware_map[getattr(value, REQUEST_MIDDLEWARE_MARKER)] = name
 
     def get_command_handler(self, command_name: str) -> CommandHandler[P, R] | None:
         if handler_name := self._command_handler_map.get(command_name):
@@ -196,6 +204,11 @@ class APIHandler:
 
     def get_uri_handler(self, scheme: str) -> UriHandler | None:
         if handler_name := self._uri_handler_map.get(scheme):
+            return getattr(self, handler_name)
+        return None
+
+    def get_request_middleware(self, session_name: str, method: str) -> RequestMiddleware | None:
+        if handler_name := self._request_middleware_map.get((session_name, method)):
             return getattr(self, handler_name)
         return None
 
@@ -319,6 +332,54 @@ def uri_handler(scheme: str) -> Callable[[UriHandlerForDecorator], UriHandlerFor
 
     def decorator(func: UriHandlerForDecorator) -> UriHandlerForDecorator:
         setattr(func, URI_HANDLER_MARKER, scheme)
+        return func
+
+    return decorator
+
+
+def request_middleware(
+    method: str, *, session: str
+) -> Callable[[RequestMiddlewareForDecorator], RequestMiddlewareForDecorator]:
+    """
+    Decorator to mark a coroutine method as a middleware for requests that LSP sends to another session.
+
+    Use it when a server has to take part in the requests of another server, for example to complete the edits of a
+    rename. The middleware applies to the requests of every session with the given name in the same window, whoever
+    sends them: LSP itself or a plugin. The plugin's own session must be running for the middleware to apply.
+
+    The coroutine method is called with the params of the request, the view of the request (if any) and `next_`, which
+    sends the request with the given params further down the chain and returns its result, or an `Error`. The method
+    must return the result of the request. It can:
+
+    - change the params, for example the document and the position, before calling `next_`,
+    - return a result of its own without calling `next_`, in which case the request is never sent to the server,
+    - change the result that `next_` returned,
+    - return or raise an `Error`, which the sender receives as the error of the request.
+
+    `next_` may be called at most once. When several plugins register a middleware for the same request, they are
+    chained in the order of their sessions in the window. The middleware runs before the `on_pre_send_request` hook
+    of the plugin that handles the session. When the request is cancelled, the task that runs the middleware is
+    cancelled as well, together with any request that the middleware awaits.
+
+    Usage:
+        ```py
+        @request_middleware('textDocument/rename', session='LSP-tsgo')
+        async def on_rename(
+            self, params: RenameParams, view: sublime.View | None, next_: NextRequest
+        ) -> WorkspaceEdit | Error | None:
+            result = await next_(params)
+            if isinstance(result, Error) or not result:
+                return result
+            return await self.complete_rename(params, result)
+        ```
+
+    :param      method:     The LSP request method name (e.g., 'textDocument/rename').
+    :param      session:    The name of the session whose requests are handled (e.g., 'LSP-tsgo').
+    :returns:   A decorator that registers the coroutine function as a request middleware.
+    """
+
+    def decorator(func: RequestMiddlewareForDecorator) -> RequestMiddlewareForDecorator:
+        setattr(func, REQUEST_MIDDLEWARE_MARKER, (session, method))
         return func
 
     return decorator

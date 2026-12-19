@@ -3,6 +3,8 @@ from __future__ import annotations
 from .setup import SublimeAioTestCase
 from .test_mocks import TEST_CONFIG
 from LSP.plugin import LspPlugin
+from LSP.plugin import NextRequest
+from LSP.plugin import request_middleware
 from LSP.plugin.core.collections import DottedDict
 from LSP.plugin.core.protocol import Error
 from LSP.plugin.core.protocol import Request
@@ -25,6 +27,7 @@ from LSP.protocol import ShowMessageParams
 from LSP.protocol import ShowMessageRequestParams
 from LSP.protocol import TextDocumentSyncKind
 from typing import Any
+from typing import Callable
 from typing import Generator
 from typing import TYPE_CHECKING
 from typing_extensions import override
@@ -32,6 +35,7 @@ from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 from unittest.mock import patch
 import asyncio
+import inspect
 import sublime
 import unittest
 import weakref
@@ -44,6 +48,7 @@ class MockManager(Manager):
 
     def __init__(self, window: sublime.Window) -> None:
         self._window = window
+        self.mock_sessions: list[Session] = []
 
     def window(self) -> sublime.Window:
         return self._window
@@ -53,6 +58,9 @@ class MockManager(Manager):
 
     def get_session(self, config_name: str, file_path: str) -> Session | None:
         pass
+
+    def get_sessions(self) -> Generator[Session, None, None]:
+        yield from self.mock_sessions
 
     def get_project_path(self, file_name: str) -> str | None:
         return None
@@ -477,3 +485,243 @@ class SessionRequestTest(SublimeAioTestCase):
         self.assertCountEqual(finished_ids, [sent_id, cancelled_id, unsent_id])
         await self._wait_for_tasks(session)
         self.assertEqual(self._sent_methods(transport), ["sent", "cancelled", "$/cancelRequest"])
+
+
+# The middleware of a test, which may be a plain function.
+Middleware = Callable[[Any, NextRequest], Any]
+
+
+class MiddlewarePlugin(LspPlugin):
+
+    def __init__(self, weaksession: weakref.ref[Session]) -> None:
+        super().__init__(weaksession)
+        self.middleware: Middleware | None = None
+
+    @request_middleware('custom/request', session='test')
+    async def on_custom_request(self, params: Any, view: sublime.View | None, next_: NextRequest) -> Any:
+        if self.middleware is None:
+            raise AssertionError('the middleware must not be called')
+        result = self.middleware(params, next_)
+        return await result if inspect.isawaitable(result) else result
+
+
+class SessionRequestMiddlewareTest(SublimeAioTestCase):
+
+    def setUp(self) -> None:
+        self.manager = MockManager(sublime.active_window())
+        self.session = Session(manager=self.manager, logger=MockLogger(), workspace_folders=[], config=TEST_CONFIG,
+                               plugin_class=None)
+        self.transport = AsyncMock()
+        self.session._transport = self.transport
+        self.session_view = MagicMock()
+        self.session.register_session_view_async(self.session_view)
+        self.manager.mock_sessions.append(self.session)
+
+    def add_plugin(self, middleware: Middleware | None, name: str = 'other') -> MiddlewarePlugin:
+        config = ClientConfig(name=name, command=[], selector='text.plain', tcp_port=None)
+        session = Session(manager=self.manager, logger=MockLogger(), workspace_folders=[], config=config,
+                          plugin_class=None)
+        plugin = MiddlewarePlugin(weakref.ref(session))
+        plugin.middleware = middleware
+        session._plugin = plugin
+        self.manager.mock_sessions.append(session)
+        return plugin
+
+    def sent_payloads(self) -> list[dict[str, Any]]:
+        return [call.args[0] for call in self.transport.send.await_args_list]
+
+    async def settle(self) -> None:
+        for _ in range(10):
+            await asyncio.sleep(0)
+
+    def assert_finished_once(self, request_id: int) -> None:
+        self.session_view.on_request_finished_async.assert_called_once_with(request_id)
+        self.assertEqual(self.session._response_handlers, {})
+
+    async def test_other_method(self) -> None:
+        self.add_plugin(None)
+        request = self.session.request(Request('other/request', {'x': 1}))
+        await self.settle()
+        self.assertEqual(self.sent_payloads(), [
+            {'jsonrpc': '2.0', 'id': request.id, 'method': 'other/request', 'params': {'x': 1}},
+        ])
+        await self.session.on_payload({'jsonrpc': '2.0', 'id': request.id, 'result': 'done'})
+        self.assertEqual(await request, 'done')
+
+    async def test_changes_params_and_result(self) -> None:
+        async def middleware(params: Any, next_: NextRequest) -> Any:
+            result = await next_({**params, 'x': 2})
+            return f'{result}!'
+
+        self.add_plugin(middleware)
+        request = self.session.request(Request('custom/request', {'x': 1}))
+        await self.settle()
+        self.assertEqual(self.sent_payloads(), [
+            {'jsonrpc': '2.0', 'id': request.id, 'method': 'custom/request', 'params': {'x': 2}},
+        ])
+        await self.session.on_payload({'jsonrpc': '2.0', 'id': request.id, 'result': 'done'})
+        self.assertEqual(await request, 'done!')
+        self.assert_finished_once(request.id)
+
+    async def test_passes_error_response(self) -> None:
+        async def middleware(params: Any, next_: NextRequest) -> Any:
+            return await next_(params)
+
+        self.add_plugin(middleware)
+        request = self.session.request(Request('custom/request', {}))
+        await self.settle()
+        await self.session.on_payload({'jsonrpc': '2.0', 'id': request.id, 'error': {'code': -32000, 'message': 'x'}})
+        result = await request
+        assert isinstance(result, Error)
+        self.assertEqual(result.code, -32000)
+
+    async def test_answers_without_server(self) -> None:
+        def middleware(_params: Any, _next: NextRequest) -> Any:
+            return 'local'
+
+        self.add_plugin(middleware)
+        request = self.session.request(Request('custom/request', {}))
+        self.assertEqual(await request, 'local')
+        self.assertEqual(self.sent_payloads(), [])
+        self.assert_finished_once(request.id)
+
+    async def test_raised_error(self) -> None:
+        def middleware(_params: Any, _next: NextRequest) -> Any:
+            raise Error(-32001, 'cannot rename')
+
+        self.add_plugin(middleware)
+        request = self.session.request(Request('custom/request', {}))
+        result = await request
+        assert isinstance(result, Error)
+        self.assertEqual((result.code, str(result)), (-32001, 'cannot rename (-32001)'))
+        self.assertEqual(self.sent_payloads(), [])
+        self.assert_finished_once(request.id)
+
+    async def test_next_called_twice(self) -> None:
+        async def middleware(params: Any, next_: NextRequest) -> Any:
+            await next_(params)
+            return await next_(params)
+
+        self.add_plugin(middleware)
+        request = self.session.request(Request('custom/request', {}))
+        await self.settle()
+        await self.session.on_payload({'jsonrpc': '2.0', 'id': request.id, 'result': 'done'})
+        self.assertIsInstance(await request, Error)
+        self.assertEqual(len(self.sent_payloads()), 1)
+
+    async def test_chain_order(self) -> None:
+        async def first(params: Any, next_: NextRequest) -> Any:
+            return ['first', *await next_([*params, 'first'])]
+
+        async def second(params: Any, next_: NextRequest) -> Any:
+            return ['second', *await next_([*params, 'second'])]
+
+        self.add_plugin(first, 'first')
+        self.add_plugin(second, 'second')
+        request = self.session.request(Request('custom/request', []))
+        await self.settle()
+        self.assertEqual(self.sent_payloads()[0]['params'], ['first', 'second'])
+        await self.session.on_payload({'jsonrpc': '2.0', 'id': request.id, 'result': ['server']})
+        self.assertEqual(await request, ['first', 'second', 'server'])
+
+    async def test_middleware_of_exiting_session(self) -> None:
+        plugin = self.add_plugin(None)
+        session = plugin.weaksession()
+        assert session
+        session._exiting = True
+        request = self.session.request(Request('custom/request', {}))
+        await self.settle()
+        await self.session.on_payload({'jsonrpc': '2.0', 'id': request.id, 'result': 'done'})
+        self.assertEqual(await request, 'done')
+
+    async def test_cancel_before_send(self) -> None:
+        cancelled = asyncio.Event()
+
+        async def middleware(_params: Any, _next: NextRequest) -> Any:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        self.add_plugin(middleware)
+        request = self.session.request(Request('custom/request', {}))
+        request_id = request.id
+        await self.settle()
+        request.cancel()
+        result = await request
+        assert isinstance(result, Error)
+        self.assertEqual(result.code, LSPErrorCodes.RequestCancelled)
+        await self.settle()
+        self.assertTrue(cancelled.is_set())
+        # The server never saw the request, so it gets no `$/cancelRequest` either.
+        self.assertEqual(self.sent_payloads(), [])
+        self.session_view.on_request_canceled_async.assert_called_once_with(request_id)
+        self.assert_finished_once(request_id)
+
+    async def test_cancel_before_middleware_starts(self) -> None:
+        self.add_plugin(None)
+        request = self.session.request(Request('custom/request', {}))
+        request_id = request.id
+        request.cancel()
+        result = await request
+        assert isinstance(result, Error)
+        self.assertEqual(result.code, LSPErrorCodes.RequestCancelled)
+        await self.settle()
+        self.assertEqual(self.sent_payloads(), [])
+        self.assert_finished_once(request_id)
+
+    async def test_cancel_after_send(self) -> None:
+        async def middleware(params: Any, next_: NextRequest) -> Any:
+            return await next_(params)
+
+        self.add_plugin(middleware)
+        request = self.session.request(Request('custom/request', {}))
+        request_id = request.id
+        await self.settle()
+        request.cancel()
+        result = await request
+        assert isinstance(result, Error)
+        self.assertEqual(result.code, LSPErrorCodes.RequestCancelled)
+        await self.settle()
+        self.assertEqual([payload['method'] for payload in self.sent_payloads()],
+                         ['custom/request', '$/cancelRequest'])
+        self.session_view.on_request_canceled_async.assert_called_once_with(request_id)
+        # A late reply finishes the request in the views and doesn't reach the caller.
+        await self.session.on_payload({'jsonrpc': '2.0', 'id': request_id, 'result': 'late'})
+        self.assert_finished_once(request_id)
+
+    async def test_transport_close_before_send(self) -> None:
+        release = asyncio.Event()
+        results: list[Any] = []
+
+        async def middleware(params: Any, next_: NextRequest) -> Any:
+            await release.wait()
+            results.append(await next_(params))
+            return 'ignored'
+
+        self.add_plugin(middleware)
+        request = self.session.request(Request('custom/request', {}))
+        await self.settle()
+        await self.session.on_transport_close(0, None)
+        result = await request
+        assert isinstance(result, Error)
+        self.assertEqual(result.code, ErrorCodes.InternalError)
+        self.assert_finished_once(request.id)
+        release.set()
+        await self.settle()
+        self.assertIsInstance(results[0], Error)
+        self.assertEqual(self.sent_payloads(), [])
+
+    async def test_transport_close_after_send(self) -> None:
+        async def middleware(params: Any, next_: NextRequest) -> Any:
+            return await next_(params)
+
+        self.add_plugin(middleware)
+        request = self.session.request(Request('custom/request', {}))
+        await self.settle()
+        await self.session.on_transport_close(0, None)
+        result = await request
+        assert isinstance(result, Error)
+        self.assertEqual(result.code, ErrorCodes.InternalError)
+        self.assert_finished_once(request.id)

@@ -93,9 +93,11 @@ from ...protocol import WorkspaceFullDocumentDiagnosticReport
 from ..api import AbstractPlugin
 from ..api import APIHandler
 from ..api import LspPlugin
+from ..api import NextRequest
 from ..api import notification_handler
 from ..api import PostResponseCallback
 from ..api import request_handler
+from ..api import RequestMiddleware
 from ..diagnostics import DiagnosticsIdentifier
 from ..diagnostics import DiagnosticsStorage
 from ..diagnostics import WORKSPACE_DIAGNOSTICS_RETRIGGER_DELAY
@@ -288,6 +290,11 @@ class Manager(ABC):
     @abstractmethod
     def get_session(self, config_name: str, file_path: str | None = None) -> Session | None:
         """Gets the session by name and optional file path."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_sessions(self) -> Generator[Session, None, None]:
+        """Gets the running sessions."""
         raise NotImplementedError
 
     @abstractmethod
@@ -1105,6 +1112,8 @@ class _PendingRequest:
     on_error: Callable[[ResponseError], None]
     sent: bool = False
     """Whether the payload of the request has been written to the transport."""
+    middleware_task: asyncio.Task | None = None
+    """The task that runs the request through the request middlewares of plugins, if any."""
 
 
 class _RegistrationData:
@@ -2782,8 +2791,92 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         pending = _PendingRequest(r, on_result, on_error)
         self._pending_requests[request_id] = pending
         self._invoke_views(r, "on_request_started_async", result, r)
-        self.create_task(self._send_request_payload(request_id, pending))
+        if middlewares := self._get_request_middlewares(r.method):
+
+            def on_middlewares_done(task: asyncio.Task) -> None:
+                # Also when the task was cancelled before it started.
+                if task.cancelled():
+                    on_error({"code": LSPErrorCodes.RequestCancelled, "message": "Request canceled by client"})
+
+            task = self.create_task(self._send_request_through_middlewares(request_id, pending, middlewares))
+            task.add_done_callback(on_middlewares_done)
+            pending.middleware_task = task
+        else:
+            self.create_task(self._send_request_payload(request_id, pending))
         return result
+
+    def _get_request_middlewares(self, method: str) -> list[RequestMiddleware]:
+        """The middlewares that the plugins of the sessions in this window registered for this session and method."""
+        if not (manager := self.manager()):
+            return []
+        return [
+            middleware for session in manager.get_sessions() if not session.exiting and session.plugin
+            and (middleware := session.plugin.get_request_middleware(self.config.name, method))
+        ]
+
+    async def _send_request_through_middlewares(
+        self, request_id: int, pending: _PendingRequest, middlewares: list[RequestMiddleware]
+    ) -> None:
+        """
+        Run the request through the middlewares and resolve it with their result.
+
+        The `next_` of the last middleware sends the request with the same request ID, so that progress, cancellation
+        and the plugin hooks work as for any other request, but it takes over the callbacks of the pending request to
+        pass the response back up the chain.
+        """
+        r = pending.request
+        # The callbacks of the caller.
+        on_result = pending.on_result
+        on_error = pending.on_error
+        forwarded = False
+
+        async def send(params: Any) -> Any:
+            nonlocal forwarded
+            if forwarded:
+                raise RuntimeError(f"next_() of a middleware for {r.method} may be called at most once")
+            forwarded = True
+            if self._response_handlers.get(request_id) is not pending:
+                return Error(ErrorCodes.InternalError, "transport closed")
+            response: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+
+            def on_response_result(result: Any) -> None:
+                if not response.done():
+                    response.set_result(result)
+
+            def on_response_error(error: ResponseError) -> None:
+                if not response.done():
+                    response.set_result(Error.from_lsp(error))
+
+            pending.on_result = on_response_result
+            pending.on_error = on_response_error
+            r.params = params
+            # Sent in a task of its own, like any other request, so that a cancellation doesn't interrupt the write.
+            self.create_task(self._send_request_payload(request_id, pending))
+            return await response
+
+        def chain(index: int) -> NextRequest:
+            if index == len(middlewares):
+                return send
+            middleware = middlewares[index]
+            return lambda params: middleware(params, r.view, chain(index + 1))
+
+        try:
+            result = await chain(0)(r.params)
+        except Error as error:
+            result = error
+        except Exception as ex:
+            exception_log(f"Error in request middleware for {r.method}", ex)
+            result = Error.from_exception(ex)
+        finally:
+            pending.middleware_task = None
+        if not forwarded and self._response_handlers.get(request_id) is pending:
+            # The middlewares answered without sending the request to the server.
+            del self._response_handlers[request_id]
+            self._invoke_views(r, "on_request_finished_async", request_id)
+        if isinstance(result, Error):
+            on_error(result.to_lsp())
+        else:
+            on_result(result)
 
     async def _send_request_payload(self, request_id: int, pending: _PendingRequest) -> None:
 
@@ -2912,6 +3005,11 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         then it is never sent, and neither is the `$/cancelRequest` notification.
         """
         if pending := self._pending_requests.get(request_id):
+            if task := pending.middleware_task:
+                # Stop the middlewares and the requests that they await. Once the last middleware has sent the
+                # request, `on_error` belongs to it, and the caller gets the error when the task ends.
+                pending.middleware_task = None
+                task.cancel()
             error_handler = pending.on_error
             if pending.sent:
                 # The server may still reply with a regular result, which must not reach the caller anymore.

@@ -401,7 +401,7 @@ class SessionRequestCancellationTest(SublimeAioTestCase):
         with patch("LSP.plugin.core.sessions.print_to_status_bar") as print_to_status_bar:
             await session.on_payload({"jsonrpc": "2.0", "id": request_id, "result": "late"})
         print_to_status_bar.assert_not_called()
-        self.assertNotIn(request_id, session._response_handlers)
+        self.assertNotIn(request_id, session._pending_requests)
         session_view.on_request_finished_async.assert_called_once_with(request_id)
 
     async def test_request_cancelled_before_sending_is_never_sent(self) -> None:
@@ -412,7 +412,7 @@ class SessionRequestCancellationTest(SublimeAioTestCase):
         self._assert_cancelled(await request)
         await self._wait_for_tasks(session)
         transport.send.assert_not_awaited()
-        self.assertNotIn(request_id, session._response_handlers)
+        self.assertNotIn(request_id, session._pending_requests)
         session_view.on_request_canceled_async.assert_called_once_with(request_id)
         session_view.on_request_finished_async.assert_called_once_with(request_id)
 
@@ -428,7 +428,7 @@ class SessionRequestCancellationTest(SublimeAioTestCase):
         plugin.release.set()
         await self._wait_for_tasks(session)
         transport.send.assert_not_awaited()
-        self.assertNotIn(request_id, session._response_handlers)
+        self.assertNotIn(request_id, session._pending_requests)
         session_view.on_request_canceled_async.assert_called_once_with(request_id)
         session_view.on_request_finished_async.assert_called_once_with(request_id)
 
@@ -447,6 +447,6 @@ class SessionRequestCancellationTest(SublimeAioTestCase):
             await self._wait_for_tasks(session)
         exception_log.assert_called_once()
         transport.send.assert_not_awaited()
-        self.assertNotIn(request_id, session._response_handlers)
+        self.assertNotIn(request_id, session._pending_requests)
         session_view.on_request_canceled_async.assert_called_once_with(request_id)
         session_view.on_request_finished_async.assert_called_once_with(request_id)

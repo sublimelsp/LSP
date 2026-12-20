@@ -1159,7 +1159,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         self.working_directory: str | None = None
         self.request_id = 0  # Our request IDs are always integers.
         self._logger = logger
-        self._response_handlers: dict[str | int, _PendingRequest] = {}
+        self._pending_requests: dict[str | int, _PendingRequest] = {}
         self.config = config
         self.config_status_message = ''
         self.manager = weakref.ref(manager)
@@ -2626,7 +2626,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         # https://microsoft.github.io/language-server-protocol/specifications/specification-current/#partialResults
         if isinstance(token, str) and token.startswith(_PARTIAL_RESULT_PROGRESS_PREFIX):
             request_id = int(token[len(_PARTIAL_RESULT_PROGRESS_PREFIX):])
-            request = self._response_handlers[request_id].request
+            request = self._pending_requests[request_id].request
             if request.on_partial_result:
                 request.on_partial_result(value)
             return
@@ -2647,7 +2647,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
                 try:
                     token = str(token)
                     request_id = int(token[len(_WORK_DONE_PROGRESS_PREFIX):])
-                    request = self._response_handlers[request_id].request
+                    request = self._pending_requests[request_id].request
                     self._invoke_views(request, "on_request_progress", request_id, params)
                 except (TypeError, IndexError, ValueError, KeyError):
                     # The parse failed so possibility (1) is apparently not applicable. At this point we may still be
@@ -2724,9 +2724,9 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
     async def on_transport_close(self, exit_code: int, exception: Exception | None) -> None:
         self._exiting = True
         self._transport = None
-        for pending in self._response_handlers.values():
+        for pending in self._pending_requests.values():
             pending.on_error(Error(ErrorCodes.InternalError, "transport closed").to_lsp())
-        self._response_handlers.clear()
+        self._pending_requests.clear()
         if self._plugin:
             if isinstance(self._plugin, LspPlugin):
                 self._plugin.on_session_end_async(exit_code, exception)
@@ -2777,7 +2777,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
                 future.set_result(Error.from_lsp(error))
 
         pending = _PendingRequest(r, on_result, on_error)
-        self._response_handlers[request_id] = pending
+        self._pending_requests[request_id] = pending
         self._invoke_views(r, "on_request_started_async", result, r)
         self.create_task(self._send_request_payload(request_id, pending))
         return result
@@ -2785,8 +2785,8 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
     async def _send_request_payload(self, request_id: int, pending: _PendingRequest) -> None:
 
         def is_cancelled() -> bool:
-            # A cancelled request (or one whose transport has closed) is no longer in the handlers.
-            return self._response_handlers.get(request_id) is not pending
+            # A cancelled request (or one whose transport has closed) is no longer pending.
+            return self._pending_requests.get(request_id) is not pending
 
         if is_cancelled():
             return
@@ -2803,7 +2803,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
             # Don't leave the caller waiting for a response to a request that is never sent.
             exception_log(f"Error in plugin hook before sending request {r.method}", ex)
             if not is_cancelled():
-                del self._response_handlers[request_id]
+                del self._pending_requests[request_id]
                 self._invoke_views(r, "on_request_finished_async", request_id)
                 pending.on_error(Error.from_exception(ex).to_lsp())
             return
@@ -2908,14 +2908,14 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         notification is sent to the server in a scheduled task. If the request has not been sent to the server yet,
         then it is never sent, and neither is the `$/cancelRequest` notification.
         """
-        if pending := self._response_handlers.get(request_id):
+        if pending := self._pending_requests.get(request_id):
             error_handler = pending.on_error
             if pending.sent:
                 # The server may still reply with a regular result, which must not reach the caller anymore.
                 pending.on_result = pending.on_error = lambda _: None
             else:
                 # The server will never reply to a request that it never received.
-                del self._response_handlers[request_id]
+                del self._pending_requests[request_id]
             error_handler({"code": LSPErrorCodes.RequestCancelled, "message": "Request canceled by client"})
             self._invoke_views(pending.request, "on_request_canceled_async", request_id)
             if pending.sent:
@@ -3059,7 +3059,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
     def response_handler(
         self, response_id: str | int, response: JSONRPCMessage
     ) -> tuple[Callable[[ResponseError], None], str | None, Any, bool]:
-        pending = self._response_handlers.pop(response_id, None)
+        pending = self._pending_requests.pop(response_id, None)
         if not pending:
             error = {"code": ErrorCodes.InvalidParams, "message": f"unknown response ID {response_id}"}
             return (print_to_status_bar, None, error, True)

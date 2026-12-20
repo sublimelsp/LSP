@@ -2724,9 +2724,12 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
     async def on_transport_close(self, exit_code: int, exception: Exception | None) -> None:
         self._exiting = True
         self._transport = None
-        for pending in self._pending_requests.values():
-            pending.on_error(Error(ErrorCodes.InternalError, "transport closed").to_lsp())
+        pending_requests = list(self._pending_requests.items())
         self._pending_requests.clear()
+        for request_id, pending in pending_requests:
+            # No reply will ever arrive, so this is the last chance to tell the views that the request has finished.
+            self._invoke_views(pending.request, "on_request_finished_async", request_id)
+            pending.on_error(Error(ErrorCodes.InternalError, "transport closed").to_lsp())
         if self._plugin:
             if isinstance(self._plugin, LspPlugin):
                 self._plugin.on_session_end_async(exit_code, exception)

@@ -549,7 +549,7 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
 
     def assert_finished_once(self, request_id: int) -> None:
         self.session_view.on_request_finished_async.assert_called_once_with(request_id)
-        self.assertEqual(self.session._response_handlers, {})
+        self.assertEqual(self.session._pending_requests, {})
 
     async def test_other_method(self) -> None:
         self.add_plugin(None)

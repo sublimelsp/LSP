@@ -2843,7 +2843,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
             if forwarded:
                 raise RuntimeError(f"next_() of a middleware for {r.method} may be called at most once")
             forwarded = True
-            if self._response_handlers.get(request_id) is not pending:
+            if self._pending_requests.get(request_id) is not pending:
                 return Error(ErrorCodes.InternalError, "transport closed")
             response: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
 
@@ -2877,9 +2877,9 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
             result = Error.from_exception(ex)
         finally:
             pending.middleware_task = None
-        if not forwarded and self._response_handlers.get(request_id) is pending:
+        if not forwarded and self._pending_requests.get(request_id) is pending:
             # The middlewares answered without sending the request to the server.
-            del self._response_handlers[request_id]
+            del self._pending_requests[request_id]
             self._invoke_views(r, "on_request_finished_async", request_id)
         if isinstance(result, Error):
             on_error(result.to_lsp())

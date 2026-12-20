@@ -1436,7 +1436,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
             try:
                 await self.on_transport_close(exit_code or 0, ex1)
             except Exception as ex2:
-                exception_log("failed closing", ex2)
+                exception_log(f"{self.config.name}: cleanup after failed initialization failed", ex2)
             raise
 
     async def _initialize_impl(

@@ -118,7 +118,7 @@ class TransportReadyTestCase(SublimeAioTestCase):
         for factory in self.factories:
             with self.subTest(factory=factory), patch.object(self.manager, "on_post_exit", AsyncMock()):
                 session, transport = await self.start(factory, StallingPlugin, handshake=False)
-                with patch('LSP.plugin.core.sessions.TRANSPORT_READY_TIMEOUT', 0.1), self.assertRaisesRegex(
+                with patch('LSP.plugin.core.sessions.ON_TRANSPORT_READY_TIMEOUT_SEC', 0.1), self.assertRaisesRegex(
                     TimeoutError, 'on_transport_ready did not finish'
                 ):
                     await session.initialize({}, None, transport)

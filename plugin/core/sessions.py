@@ -1151,7 +1151,7 @@ _DELETE_TIMEOUT_MS = 1000
 _DELETE_POLL_INTERVAL_MS = 10
 
 # How long LspPlugin.on_transport_ready may take, in seconds.
-TRANSPORT_READY_TIMEOUT = 5
+ON_TRANSPORT_READY_TIMEOUT_SEC = 5
 
 
 class Session(APIHandler, TransportCallbacks, TaskContainer):
@@ -1453,10 +1453,10 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
             try:
                 # The read loop of the transport is not started yet, so the plugin has exclusive access to the streams.
                 context = OnTransportReadyContext(reader=transport.reader, writer=transport.writer)
-                await asyncio.wait_for(self._plugin.on_transport_ready(context), timeout=TRANSPORT_READY_TIMEOUT)
+                await asyncio.wait_for(self._plugin.on_transport_ready(context), timeout=ON_TRANSPORT_READY_TIMEOUT_SEC)
             except asyncio.TimeoutError as ex:
                 raise TimeoutError(
-                    f"on_transport_ready did not finish in time ({TRANSPORT_READY_TIMEOUT} seconds)"
+                    f"on_transport_ready did not finish in time ({ON_TRANSPORT_READY_TIMEOUT_SEC} seconds)"
                 ) from ex
         self._transport.start()
         params = get_initialize_params(variables, self._workspace_folders, self.config)

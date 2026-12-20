@@ -83,7 +83,7 @@ class TransportReadyTestCase(SublimeAioTestCase):
 
     async def test_handshake_before_initialize(self) -> None:
         for factory in self.factories:
-            with self.subTest(factory=factory):
+            with self.subTest(factory=factory), patch.object(self.manager, "on_post_exit", AsyncMock()):
                 session, transport = await self.start(factory, HandshakePlugin, handshake=True)
                 result = await session.initialize({}, None, transport)
                 self.assertNotIsInstance(result, Error)
@@ -93,6 +93,9 @@ class TransportReadyTestCase(SublimeAioTestCase):
                 self.assertEqual(plugin.pong, b"pong\n")
                 await session.end()
                 self.assertEqual(await transport.close(), (0, None))
+                # The transport's teardown task notifies the session after close() has returned.
+                await asyncio.sleep(0.1)
+                self.manager.on_post_exit.assert_awaited_once_with(session, 0, None)  # pyright: ignore[reportAttributeAccessIssue]
 
     async def test_timeout_closes_transport(self) -> None:
         for factory in self.factories:

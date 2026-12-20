@@ -1174,6 +1174,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         self.workspace_diagnostics_pending_responses: dict[DiagnosticsIdentifier, RequestController | None] = {}
         self._exiting = False
         self._end_requested = False
+        self._transport_closed = False
         self._registrations: dict[str, _RegistrationData] = {}
         self._views_opened = 0
         self._variables: dict[str, str] = {}
@@ -2738,8 +2739,12 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         return await session_view.shutdown()
 
     async def on_transport_close(self, exit_code: int, exception: Exception | None) -> None:
-        if not self._transport:
+        # Can be called twice when initialization fails after the transport has started: once by the teardown of the
+        # transport and once by initialize(). Note that `self._transport` can't be used for this check, because exit()
+        # clears it before the transport closes.
+        if self._transport_closed:
             return
+        self._transport_closed = True
         self._exiting = True
         self._transport = None
         pending_requests = list(self._pending_requests.items())

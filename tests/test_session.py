@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from .setup import SublimeAioTestCase
 from .test_mocks import TEST_CONFIG
+from LSP.plugin import LspPlugin
 from LSP.plugin.core.collections import DottedDict
+from LSP.plugin.core.protocol import Error
+from LSP.plugin.core.protocol import Request
 from LSP.plugin.core.sessions import get_initialize_params
 from LSP.plugin.core.sessions import Logger
 from LSP.plugin.core.sessions import Manager
@@ -15,6 +18,7 @@ from LSP.protocol import FileCreate
 from LSP.protocol import FileDelete
 from LSP.protocol import FileRename
 from LSP.protocol import LogMessageParams
+from LSP.protocol import LSPErrorCodes
 from LSP.protocol import MessageActionItem
 from LSP.protocol import ShowMessageParams
 from LSP.protocol import ShowMessageRequestParams
@@ -22,13 +26,17 @@ from LSP.protocol import TextDocumentSyncKind
 from typing import Any
 from typing import Generator
 from typing import TYPE_CHECKING
+from typing_extensions import override
 from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
+from unittest.mock import patch
+import asyncio
 import sublime
 import unittest
 import weakref
 
 if TYPE_CHECKING:
-    from LSP.plugin.core.protocol import Error
+    from LSP.plugin import ClientRequest
 
 
 class MockManager(Manager):
@@ -95,13 +103,13 @@ class MockLogger(Logger):
     def outgoing_error_response(self, request_id: Any, error: Error) -> None:
         pass
 
-    def outgoing_request(self, request_id: int, method: str, params: Any, blocking: bool) -> None:
+    def outgoing_request(self, request_id: int, method: str, params: Any) -> None:
         pass
 
     def outgoing_notification(self, method: str, params: Any) -> None:
         pass
 
-    def incoming_response(self, request_id: int | None, params: Any, is_error: bool, blocking: bool) -> None:
+    def incoming_response(self, request_id: int | str, params: Any, is_error: bool) -> None:
         pass
 
     def incoming_request(self, request_id: Any, method: str, params: Any) -> None:
@@ -332,3 +340,113 @@ class SessionProgressTest(SublimeAioTestCase):
         await session.on_window_work_done_progress_create({'token': 'token'}, 1)
         session.on_progress({'token': 'token', 'value': {'kind': 'report', 'message': 'working'}})
         self.assertIsNone(session._progress['token'])
+
+
+class PreSendHookPlugin(LspPlugin):
+    """A plugin whose `on_pre_send_request` hook doesn't return until it is released."""
+
+    def __init__(self, weaksession: weakref.ref[Session]) -> None:
+        super().__init__(weaksession)
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        self.error: Exception | None = None
+
+    @override
+    async def on_pre_send_request(self, request: ClientRequest, view: sublime.View | None) -> None:
+        self.entered.set()
+        await self.release.wait()
+        if self.error:
+            raise self.error
+
+
+class SessionRequestCancellationTest(SublimeAioTestCase):
+
+    def _create_session(self) -> tuple[Session, AsyncMock, MagicMock]:
+        manager = MockManager(sublime.active_window())
+        session = Session(manager=manager, logger=MockLogger(), workspace_folders=[], config=TEST_CONFIG,
+                          plugin_class=None)
+        transport = AsyncMock()
+        session._transport = transport
+        session_view = MagicMock()
+        session.register_session_view_async(session_view)
+        return session, transport, session_view
+
+    @staticmethod
+    async def _wait_for_tasks(session: Session) -> None:
+        await asyncio.gather(*session._tasks)
+
+    @staticmethod
+    def _sent_methods(transport: AsyncMock) -> list[str]:
+        return [call.args[0]["method"] for call in transport.send.await_args_list]
+
+    def _assert_cancelled(self, response: Any) -> None:
+        self.assertIsInstance(response, Error)
+        assert isinstance(response, Error)
+        self.assertEqual(response.code, LSPErrorCodes.RequestCancelled)
+
+    async def test_late_reply_to_cancelled_request(self) -> None:
+        session, transport, session_view = self._create_session()
+        request = session.request(Request("foo", {}))
+        request_id = request.id
+        await self._wait_for_tasks(session)
+        self.assertEqual(self._sent_methods(transport), ["foo"])
+        request.cancel()
+        self._assert_cancelled(await request)
+        await self._wait_for_tasks(session)
+        self.assertEqual(self._sent_methods(transport), ["foo", "$/cancelRequest"])
+        session_view.on_request_canceled_async.assert_called_once_with(request_id)
+        session_view.on_request_finished_async.assert_not_called()
+        # The server may still reply. The reply must be matched to the cancelled request, rather than being reported
+        # as a reply with an unknown ID, and it must finish the request in the views.
+        with patch("LSP.plugin.core.sessions.print_to_status_bar") as print_to_status_bar:
+            await session.on_payload({"jsonrpc": "2.0", "id": request_id, "result": "late"})
+        print_to_status_bar.assert_not_called()
+        self.assertNotIn(request_id, session._pending_requests)
+        session_view.on_request_finished_async.assert_called_once_with(request_id)
+
+    async def test_request_cancelled_before_sending_is_never_sent(self) -> None:
+        session, transport, session_view = self._create_session()
+        request = session.request(Request("foo", {}))
+        request_id = request.id
+        request.cancel()
+        self._assert_cancelled(await request)
+        await self._wait_for_tasks(session)
+        transport.send.assert_not_awaited()
+        self.assertNotIn(request_id, session._pending_requests)
+        session_view.on_request_canceled_async.assert_called_once_with(request_id)
+        session_view.on_request_finished_async.assert_called_once_with(request_id)
+
+    async def test_request_cancelled_during_pre_send_hook_is_never_sent(self) -> None:
+        session, transport, session_view = self._create_session()
+        plugin = PreSendHookPlugin(weakref.ref(session))
+        session._plugin = plugin
+        request = session.request(Request("foo", {}))
+        request_id = request.id
+        await plugin.entered.wait()
+        request.cancel()
+        self._assert_cancelled(await request)
+        plugin.release.set()
+        await self._wait_for_tasks(session)
+        transport.send.assert_not_awaited()
+        self.assertNotIn(request_id, session._pending_requests)
+        session_view.on_request_canceled_async.assert_called_once_with(request_id)
+        session_view.on_request_finished_async.assert_called_once_with(request_id)
+
+    async def test_pre_send_hook_error_after_cancel_is_ignored(self) -> None:
+        session, transport, session_view = self._create_session()
+        plugin = PreSendHookPlugin(weakref.ref(session))
+        plugin.error = RuntimeError("hook failed")
+        session._plugin = plugin
+        request = session.request(Request("foo", {}))
+        request_id = request.id
+        await plugin.entered.wait()
+        request.cancel()
+        self._assert_cancelled(await request)
+        with patch("LSP.plugin.core.sessions.exception_log") as exception_log:
+            plugin.release.set()
+            await self._wait_for_tasks(session)
+        exception_log.assert_called_once()
+        transport.send.assert_not_awaited()
+        self.assertNotIn(request_id, session._pending_requests)
+        session_view.on_request_canceled_async.assert_called_once_with(request_id)
+        session_view.on_request_finished_async.assert_called_once_with(request_id)

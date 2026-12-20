@@ -99,13 +99,15 @@ class TransportReadyTestCase(SublimeAioTestCase):
 
     async def test_timeout_closes_transport(self) -> None:
         for factory in self.factories:
-            with self.subTest(factory=factory):
+            with self.subTest(factory=factory), patch.object(self.manager, "on_post_exit", AsyncMock()):
                 session, transport = await self.start(factory, StallingPlugin, handshake=False)
                 with patch('LSP.plugin.core.sessions.TRANSPORT_READY_TIMEOUT', 0.1), self.assertRaisesRegex(
                     TimeoutError, 'on_transport_ready did not finish'
                 ):
                     await session.initialize({}, None, transport)
                 self.assertIsNone(transport._process)
+                self.assertTrue(session.end_requested)
+                self.manager.on_post_exit.assert_awaited_once_with(session, IntegerNotZero(), None)  # pyright: ignore[reportAttributeAccessIssue]
 
     async def test_exception_closes_transport(self) -> None:
         for factory in self.factories:

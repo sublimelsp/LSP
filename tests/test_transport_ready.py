@@ -55,6 +55,13 @@ class FailingPlugin(LspPlugin):
         raise RuntimeError("handshake failed")
 
 
+class FailingOnInitializedPlugin(LspPlugin):
+
+    @override
+    async def on_initialized(self) -> None:
+        raise RuntimeError("on_initialized failed")
+
+
 class TransportReadyTestCase(SublimeAioTestCase):
 
     @override
@@ -118,3 +125,15 @@ class TransportReadyTestCase(SublimeAioTestCase):
                 self.assertIsNone(transport._process)
                 self.assertTrue(session.end_requested)
                 self.manager.on_post_exit.assert_awaited_once_with(session, IntegerNotZero(), None)  # pyright: ignore[reportAttributeAccessIssue]
+
+    async def test_failure_after_start_notifies_once(self) -> None:
+        for factory in self.factories:
+            with self.subTest(factory=factory), patch.object(self.manager, "on_post_exit", AsyncMock()):
+                session, transport = await self.start(factory, FailingOnInitializedPlugin, handshake=False)
+                with self.assertRaisesRegex(RuntimeError, 'on_initialized failed'):
+                    await session.initialize({}, None, transport)
+                self.assertIsNone(transport._process)
+                # The transport's teardown task notifies the session after close() has returned.
+                await asyncio.sleep(0.1)
+                self.assertTrue(session.end_requested)
+                self.manager.on_post_exit.assert_awaited_once()  # pyright: ignore[reportAttributeAccessIssue]

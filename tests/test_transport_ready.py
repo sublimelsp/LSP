@@ -70,13 +70,14 @@ class TransportReadyTestCase(SublimeAioTestCase):
     @override
     async def setUp(self) -> None:
         self.manager = MockManager(sublime.active_window())
-        self.transport: Transport | None = None
+        # The transports of all subtests. A failing subtest can leave its transport open.
+        self.transports: list[Transport] = []
         self.factories = (make_stdio_test_config, make_tcp_client_test_config, make_tcp_server_test_config)
 
     @override
     async def tearDown(self) -> None:
-        if self.transport:
-            await self.transport.close()
+        for transport in self.transports:
+            await transport.close()
 
     @contextmanager
     def patch_on_post_exit(self) -> Generator[tuple[AsyncMock, asyncio.Event], None, None]:
@@ -93,10 +94,11 @@ class TransportReadyTestCase(SublimeAioTestCase):
             config.command = [*config.command, "--handshake"]
         transport_config = config.create_transport_config()
         session = Session(self.manager, MockLogger(), [], config, plugin_class)
-        self.transport = await transport_config.start(
+        transport = await transport_config.start(
             config.command, config.env, None, sublime.active_window().extract_variables(), session
         )
-        return session, self.transport
+        self.transports.append(transport)
+        return session, transport
 
     async def test_handshake_before_initialize(self) -> None:
         for factory in self.factories:

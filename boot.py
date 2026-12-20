@@ -10,7 +10,6 @@ from .plugin.code_actions import LspSourceActionCommand
 from .plugin.code_lens import LspCodeLensCommand
 from .plugin.code_lens import LspToggleCodeLensesCommand
 from .plugin.color import LspColorPresentationCommand
-from .plugin.completion import LspApplyCompletionCommand
 from .plugin.completion import LspCommitCompletionWithOppositeInsertMode
 from .plugin.completion import LspResolveDocsCommand
 from .plugin.completion import LspSelectCompletionCommand
@@ -66,6 +65,7 @@ from .plugin.hover import LspHoverCommand
 from .plugin.hover import LspToggleHoverPopupsCommand
 from .plugin.inlay_hint import LspInlayHintClickCommand
 from .plugin.inlay_hint import LspToggleInlayHintsCommand
+from .plugin.linked_editing import LspApplyLinkedEditsCommand
 from .plugin.panels import LspClearLogPanelCommand
 from .plugin.panels import LspClearMessagesPanelCommand
 from .plugin.panels import LspClearPanelCommand
@@ -111,8 +111,8 @@ __all__ = (
     "DocumentSyncListener",
     "Listener",
     "LspActivateTreeItemCommand",
-    "LspApplyCompletionCommand",
     "LspApplyDocumentEditCommand",
+    "LspApplyLinkedEditsCommand",
     "LspApplyTextDocumentEditCommand",
     "LspApplyWorkspaceEditCommand",
     "LspCallHierarchyCommand",

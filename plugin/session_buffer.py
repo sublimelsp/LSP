@@ -34,6 +34,7 @@ from .api import LspPlugin
 from .code_lens import CodeLensCache
 from .code_lens import LspToggleCodeLensesCommand
 from .core.aio import TaskContainer
+from .core.constants import AfterChange
 from .core.constants import AUTO_CLOSE_BRACKETS
 from .core.constants import ChangeEventAction
 from .core.constants import CODE_LENS_ANNOTATION_SCOPE
@@ -183,6 +184,9 @@ class SessionBuffer(TaskContainer):
         self.supported_diagnostic_tags: set[DiagnosticTag] = set()
         self._document_diagnostic_pending_requests: dict[DiagnosticsIdentifier, PendingDocumentDiagnosticRequest | None] = {}  # ruff: ignore[line-too-long]
         self._last_synced_version = 0
+        # The version whose follow-up requests were deferred by `purge_changes`. They are made by the next purge with
+        # `AfterChange.NOW`.
+        self._deferred_after_change_version: int | None = None
         self._last_text_change_time = 0.0
         self._diagnostics_debouncer_async = DebouncerNonThreadSafe(self)
         self._color_phantoms = sublime.PhantomSet(view, "lsp_color")
@@ -263,7 +267,7 @@ class SessionBuffer(TaskContainer):
     async def _check_did_close(self, view: sublime.View) -> None:
         if self.opened and self.should_notify_did_close():
             self.opened = False
-            await self.purge_changes(view, suppress_requests=True)
+            await self.purge_changes(view, after_change=AfterChange.SKIP)
             await self.session.notify(did_close(uri=self._last_known_uri))
 
     def get_uri(self) -> DocumentUri | None:
@@ -456,8 +460,28 @@ class SessionBuffer(TaskContainer):
 
     on_reload = on_revert
 
-    async def purge_changes(self, view: sublime.View, suppress_requests: bool = False) -> None:
+    async def purge_changes(self, view: sublime.View, *, after_change: AfterChange = AfterChange.NOW) -> None:
+        """
+        Send the pending changes to the server.
+
+        The changes are usually sent after the user stopped typing for `FEATURES_TIMEOUT`, but features that need the
+        current text sooner, like linked editing, send them right away.
+
+        :param      after_change:  What to do with the requests that follow a change, see `_on_after_change`. With
+                                   `NOW` they are made right away, also for changes that were sent earlier with `DEFER`.
+                                   With `DEFER` they are made by the next purge with `NOW`, at the latest after the user
+                                   stopped typing. The requests would otherwise be made, and mostly cancelled again, on
+                                   every key press. With `SKIP` they are not made, and requests that are still deferred
+                                   are dropped.
+        """
         if self._pending_changes is None:
+            if after_change == AfterChange.DEFER:
+                return
+            version = self._deferred_after_change_version
+            self._deferred_after_change_version = None
+            if after_change == AfterChange.NOW and version is not None:
+                # The changes were sent with `AfterChange.DEFER`. Make the requests that follow them now.
+                await self._on_after_change(view, version)
             return
         sync_kind = self.text_sync_kind()
         if sync_kind == TextDocumentSyncKind.None_:
@@ -477,13 +501,20 @@ class SessionBuffer(TaskContainer):
         except MissingUriError:
             return  # we're closing
         await self.session.notify_plugin_on_session_buffer_change(self)
-        await self._on_after_change(view, version, suppress_requests)
+        if after_change == AfterChange.DEFER:
+            self._deferred_after_change_version = version
+            return
+        self._deferred_after_change_version = None
+        if after_change == AfterChange.NOW:
+            await self._on_after_change(view, version)
 
-    async def _on_after_change(self, view: sublime.View, version: int, suppress_requests: bool = False) -> None:
+    async def _on_after_change(self, view: sublime.View, version: int) -> None:
+        """
+        Make the requests that follow a change of the document, like for pull diagnostics, semantic tokens, inlay hints,
+        document colors, document links and code lenses.
+        """
         if self._is_saving:
             self._has_changed_during_save = True
-            return
-        if suppress_requests:
             return
         try:
             request_flags = self._get_request_flags(view)

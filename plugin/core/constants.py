@@ -81,7 +81,19 @@ class RegionKey(StrEnum):
     CODE_ACTION = 'lsp_code_action'
     DOCUMENT_LINK = 'lsp_document_link'
     HOVER_HIGHLIGHT = 'lsp_hover_highlight'
+    LINKED_EDITING = 'lsp_linked_editing'
     REFERENCE_HIGHLIGHT = 'lsp_reference_highlight'
+
+
+class AfterChange(IntEnum):
+    """What `SessionBuffer.purge_changes` does with the requests that follow a change."""
+
+    NOW = auto()
+    """Make the requests right away."""
+    DEFER = auto()
+    """Defer the requests until a later purge."""
+    SKIP = auto()
+    """Don't make the requests."""
 
 
 class ChangeEventAction(IntEnum):
@@ -267,6 +279,7 @@ SIGNATURE_HELP_FUNCTION_SCOPE = 'meta.signature-help.lsp'
 SIGNATURE_HELP_ACTIVE_PARAMETER_SCOPE = 'meta.signature-help.parameter.lsp variable.parameter.sighelp.active.lsp'
 SIGNATURE_HELP_INACTIVE_PARAMETER_SCOPE = 'meta.signature-help.parameter.lsp'
 LIGHTBULB_SCOPE = 'region.yellowish lightbulb.lsp'
+LINKED_EDITING_SCOPE = 'region.cyanish markup.highlight.linked-editing.lsp'
 
 COMMAND_TO_CHANGE_EVENT_ACTION: dict[str, ChangeEventAction] = {
     'cut': ChangeEventAction.CUT,

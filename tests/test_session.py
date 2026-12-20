@@ -465,7 +465,7 @@ class SessionRequestTest(SublimeAioTestCase):
         unsent_id = unsent.id
         session_view.on_request_finished_async.assert_not_called()
         await session.on_transport_close(0, None)
-        self.assertEqual(session._response_handlers, {})
+        self.assertEqual(session._pending_requests, {})
         for request in (sent, unsent):
             response = await request
             self.assertIsInstance(response, Error)

@@ -5,14 +5,17 @@ from .setup import make_stdio_test_config
 from .setup import make_tcp_client_test_config
 from .setup import make_tcp_server_test_config
 from .setup import SublimeAioTestCase
+from .setup import TIMEOUT_TIME
 from .test_session import MockLogger
 from .test_session import MockManager
+from contextlib import contextmanager
 from LSP.plugin.api import LspPlugin
 from LSP.plugin.api import OnTransportReadyContext
 from LSP.plugin.core.protocol import Error
 from LSP.plugin.core.sessions import Session
 from typing import Any
 from typing import Callable
+from typing import Generator
 from typing import TYPE_CHECKING
 from typing_extensions import override
 from unittest.mock import AsyncMock
@@ -75,6 +78,13 @@ class TransportReadyTestCase(SublimeAioTestCase):
         if self.transport:
             await self.transport.close()
 
+    @contextmanager
+    def patch_on_post_exit(self) -> Generator[tuple[AsyncMock, asyncio.Event], None, None]:
+        """Mock `on_post_exit` of the manager. The returned event is set when the mock is awaited."""
+        post_exit = asyncio.Event()
+        with patch.object(self.manager, "on_post_exit", AsyncMock(side_effect=lambda *args: post_exit.set())) as mock:
+            yield mock, post_exit
+
     async def start(
         self, factory: Callable[[str, dict[str, Any]], ClientConfig], plugin_class: type[LspPlugin], handshake: bool
     ) -> tuple[Session, Transport]:
@@ -90,7 +100,7 @@ class TransportReadyTestCase(SublimeAioTestCase):
 
     async def test_handshake_before_initialize(self) -> None:
         for factory in self.factories:
-            with self.subTest(factory=factory), patch.object(self.manager, "on_post_exit", AsyncMock()):
+            with self.subTest(factory=factory), self.patch_on_post_exit() as (on_post_exit, post_exit):
                 session, transport = await self.start(factory, HandshakePlugin, handshake=True)
                 result = await session.initialize({}, None, transport)
                 self.assertNotIsInstance(result, Error)
@@ -100,9 +110,9 @@ class TransportReadyTestCase(SublimeAioTestCase):
                 self.assertEqual(plugin.pong, b"pong\n")
                 await session.end()
                 self.assertEqual(await transport.close(), (0, None))
-                # The transport's teardown task notifies the session after close() has returned.
-                await asyncio.sleep(0.1)
-                self.manager.on_post_exit.assert_awaited_once_with(session, 0, None)  # pyright: ignore[reportAttributeAccessIssue]
+                # The transport's teardown task can notify the session after close() has returned.
+                await asyncio.wait_for(post_exit.wait(), TIMEOUT_TIME / 1000)
+                on_post_exit.assert_awaited_once_with(session, 0, None)
 
     async def test_timeout_closes_transport(self) -> None:
         for factory in self.factories:
@@ -128,12 +138,12 @@ class TransportReadyTestCase(SublimeAioTestCase):
 
     async def test_failure_after_start_notifies_once(self) -> None:
         for factory in self.factories:
-            with self.subTest(factory=factory), patch.object(self.manager, "on_post_exit", AsyncMock()):
+            with self.subTest(factory=factory), self.patch_on_post_exit() as (on_post_exit, post_exit):
                 session, transport = await self.start(factory, FailingOnInitializedPlugin, handshake=False)
                 with self.assertRaisesRegex(RuntimeError, 'on_initialized failed'):
                     await session.initialize({}, None, transport)
                 self.assertIsNone(transport._process)
-                # The transport's teardown task notifies the session after close() has returned.
-                await asyncio.sleep(0.1)
+                # The transport's teardown task can notify the session after close() has returned.
+                await asyncio.wait_for(post_exit.wait(), TIMEOUT_TIME / 1000)
                 self.assertTrue(session.end_requested)
-                self.manager.on_post_exit.assert_awaited_once()  # pyright: ignore[reportAttributeAccessIssue]
+                on_post_exit.assert_awaited_once()

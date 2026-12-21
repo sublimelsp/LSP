@@ -3,8 +3,8 @@ from __future__ import annotations
 from .setup import SublimeAioTestCase
 from .test_mocks import TEST_CONFIG
 from LSP.plugin import LspPlugin
-from LSP.plugin import NextRequest
 from LSP.plugin import request_middleware
+from LSP.plugin import SendRequest
 from LSP.plugin.core.collections import DottedDict
 from LSP.plugin.core.protocol import Error
 from LSP.plugin.core.protocol import Request
@@ -351,21 +351,12 @@ class SessionProgressTest(SublimeAioTestCase):
         self.assertIsNone(session._progress['token'])
 
 
-class PreSendHookPlugin(LspPlugin):
-    """A plugin whose `on_pre_send_request` hook doesn't return until it is released."""
-
-    def __init__(self, weaksession: weakref.ref[Session]) -> None:
-        super().__init__(weaksession)
-        self.entered = asyncio.Event()
-        self.release = asyncio.Event()
-        self.error: Exception | None = None
+class FailingPreSendHookPlugin(LspPlugin):
+    """A plugin whose `on_pre_send_request_async` hook fails."""
 
     @override
-    async def on_pre_send_request(self, request: ClientRequest, view: sublime.View | None) -> None:
-        self.entered.set()
-        await self.release.wait()
-        if self.error:
-            raise self.error
+    def on_pre_send_request_async(self, request: ClientRequest, view: sublime.View | None) -> None:
+        raise RuntimeError("hook failed")
 
 
 class SessionRequestTest(SublimeAioTestCase):
@@ -425,39 +416,17 @@ class SessionRequestTest(SublimeAioTestCase):
         session_view.on_request_canceled_async.assert_called_once_with(request_id)
         session_view.on_request_finished_async.assert_called_once_with(request_id)
 
-    async def test_request_cancelled_during_pre_send_hook_is_never_sent(self) -> None:
+    async def test_pre_send_hook_error_fails_request(self) -> None:
         session, transport, session_view = self._create_session()
-        plugin = PreSendHookPlugin(weakref.ref(session))
-        session._plugin = plugin
+        session._plugin = FailingPreSendHookPlugin(weakref.ref(session))
         request = session.request(Request("foo", {}))
         request_id = request.id
-        await plugin.entered.wait()
-        request.cancel()
-        self._assert_cancelled(await request)
-        plugin.release.set()
-        await self._wait_for_tasks(session)
-        transport.send.assert_not_awaited()
-        self.assertNotIn(request_id, session._pending_requests)
-        session_view.on_request_canceled_async.assert_called_once_with(request_id)
-        session_view.on_request_finished_async.assert_called_once_with(request_id)
-
-    async def test_pre_send_hook_error_after_cancel_is_ignored(self) -> None:
-        session, transport, session_view = self._create_session()
-        plugin = PreSendHookPlugin(weakref.ref(session))
-        plugin.error = RuntimeError("hook failed")
-        session._plugin = plugin
-        request = session.request(Request("foo", {}))
-        request_id = request.id
-        await plugin.entered.wait()
-        request.cancel()
-        self._assert_cancelled(await request)
         with patch("LSP.plugin.core.sessions.exception_log") as exception_log:
-            plugin.release.set()
-            await self._wait_for_tasks(session)
+            response = await request
         exception_log.assert_called_once()
+        self.assertIsInstance(response, Error)
         transport.send.assert_not_awaited()
         self.assertNotIn(request_id, session._pending_requests)
-        session_view.on_request_canceled_async.assert_called_once_with(request_id)
         session_view.on_request_finished_async.assert_called_once_with(request_id)
 
     async def test_transport_close_finishes_pending_requests(self) -> None:
@@ -488,7 +457,7 @@ class SessionRequestTest(SublimeAioTestCase):
 
 
 # The middleware of a test, which may be a plain function.
-Middleware = Callable[[Any, NextRequest], Any]
+Middleware = Callable[[Any, SendRequest], Any]
 
 
 class MiddlewarePlugin(LspPlugin):
@@ -498,10 +467,10 @@ class MiddlewarePlugin(LspPlugin):
         self.middleware: Middleware | None = None
 
     @request_middleware('custom/request', session='test')
-    async def on_custom_request(self, params: Any, view: sublime.View | None, next_: NextRequest) -> Any:
+    async def on_custom_request(self, params: Any, view: sublime.View | None, send_request: SendRequest) -> Any:
         if self.middleware is None:
             raise AssertionError('the middleware must not be called')
-        result = self.middleware(params, next_)
+        result = self.middleware(params, send_request)
         return await result if inspect.isawaitable(result) else result
 
 
@@ -509,8 +478,8 @@ class OwnMiddlewarePlugin(MiddlewarePlugin):
     """A plugin with a middleware for the requests of its own session."""
 
     @request_middleware('custom/request')
-    async def on_own_custom_request(self, params: Any, view: sublime.View | None, next_: NextRequest) -> Any:
-        return await self.on_custom_request(params, view, next_)
+    async def on_own_custom_request(self, params: Any, view: sublime.View | None, send_request: SendRequest) -> Any:
+        return await self.on_custom_request(params, view, send_request)
 
 
 class SessionRequestMiddlewareTest(SublimeAioTestCase):
@@ -562,8 +531,8 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
         self.assertEqual(await request, 'done')
 
     async def test_changes_params_and_result(self) -> None:
-        async def middleware(params: Any, next_: NextRequest) -> Any:
-            result = await next_({**params, 'x': 2})
+        async def middleware(params: Any, send_request: SendRequest) -> Any:
+            result = await send_request({**params, 'x': 2})
             return f'{result}!'
 
         self.add_plugin(middleware)
@@ -577,8 +546,8 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
         self.assert_finished_once(request.id)
 
     async def test_passes_error_response(self) -> None:
-        async def middleware(params: Any, next_: NextRequest) -> Any:
-            return await next_(params)
+        async def middleware(params: Any, send_request: SendRequest) -> Any:
+            return await send_request(params)
 
         self.add_plugin(middleware)
         request = self.session.request(Request('custom/request', {}))
@@ -589,7 +558,7 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
         self.assertEqual(result.code, -32000)
 
     async def test_answers_without_server(self) -> None:
-        def middleware(_params: Any, _next: NextRequest) -> Any:
+        def middleware(_params: Any, _send_request: SendRequest) -> Any:
             return 'local'
 
         self.add_plugin(middleware)
@@ -599,7 +568,7 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
         self.assert_finished_once(request.id)
 
     async def test_raised_error(self) -> None:
-        def middleware(_params: Any, _next: NextRequest) -> Any:
+        def middleware(_params: Any, _send_request: SendRequest) -> Any:
             raise Error(-32001, 'cannot rename')
 
         self.add_plugin(middleware)
@@ -610,10 +579,10 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
         self.assertEqual(self.sent_payloads(), [])
         self.assert_finished_once(request.id)
 
-    async def test_next_called_twice(self) -> None:
-        async def middleware(params: Any, next_: NextRequest) -> Any:
-            await next_(params)
-            return await next_(params)
+    async def test_send_request_called_twice(self) -> None:
+        async def middleware(params: Any, send_request: SendRequest) -> Any:
+            await send_request(params)
+            return await send_request(params)
 
         self.add_plugin(middleware)
         request = self.session.request(Request('custom/request', {}))
@@ -623,14 +592,15 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
         self.assertEqual(len(self.sent_payloads()), 1)
 
     async def test_chain_order(self) -> None:
-        async def first(params: Any, next_: NextRequest) -> Any:
-            return ['first', *await next_([*params, 'first'])]
+        async def first(params: Any, send_request: SendRequest) -> Any:
+            return ['first', *await send_request([*params, 'first'])]
 
-        async def second(params: Any, next_: NextRequest) -> Any:
-            return ['second', *await next_([*params, 'second'])]
+        async def second(params: Any, send_request: SendRequest) -> Any:
+            return ['second', *await send_request([*params, 'second'])]
 
-        self.add_plugin(first, 'first')
+        # The middlewares of other sessions run in the alphabetical order of their names.
         self.add_plugin(second, 'second')
+        self.add_plugin(first, 'first')
         request = self.session.request(Request('custom/request', []))
         await self.settle()
         self.assertEqual(self.sent_payloads()[0]['params'], ['first', 'second'])
@@ -650,7 +620,7 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
     async def test_cancel_before_send(self) -> None:
         cancelled = asyncio.Event()
 
-        async def middleware(_params: Any, _next: NextRequest) -> Any:
+        async def middleware(_params: Any, _send_request: SendRequest) -> Any:
             try:
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
@@ -685,8 +655,8 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
         self.assert_finished_once(request_id)
 
     async def test_cancel_after_send(self) -> None:
-        async def middleware(params: Any, next_: NextRequest) -> Any:
-            return await next_(params)
+        async def middleware(params: Any, send_request: SendRequest) -> Any:
+            return await send_request(params)
 
         self.add_plugin(middleware)
         request = self.session.request(Request('custom/request', {}))
@@ -708,9 +678,9 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
         release = asyncio.Event()
         results: list[Any] = []
 
-        async def middleware(params: Any, next_: NextRequest) -> Any:
+        async def middleware(params: Any, send_request: SendRequest) -> Any:
             await release.wait()
-            results.append(await next_(params))
+            results.append(await send_request(params))
             return 'ignored'
 
         self.add_plugin(middleware)
@@ -727,8 +697,8 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
         self.assertEqual(self.sent_payloads(), [])
 
     async def test_transport_close_after_send(self) -> None:
-        async def middleware(params: Any, next_: NextRequest) -> Any:
-            return await next_(params)
+        async def middleware(params: Any, send_request: SendRequest) -> Any:
+            return await send_request(params)
 
         self.add_plugin(middleware)
         request = self.session.request(Request('custom/request', {}))
@@ -740,8 +710,8 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
         self.assert_finished_once(request.id)
 
     async def test_own_session(self) -> None:
-        async def middleware(params: Any, next_: NextRequest) -> Any:
-            return [*await next_([*params, 'own']), 'own']
+        async def middleware(params: Any, send_request: SendRequest) -> Any:
+            return [*await send_request([*params, 'own']), 'own']
 
         self.set_own_plugin(OwnMiddlewarePlugin, middleware)
         request = self.session.request(Request('custom/request', []))
@@ -752,8 +722,8 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
         self.assertEqual(await request, ['server', 'own'])
 
     async def test_own_session_named(self) -> None:
-        async def middleware(params: Any, next_: NextRequest) -> Any:
-            return await next_([*params, 'own'])
+        async def middleware(params: Any, send_request: SendRequest) -> Any:
+            return await send_request([*params, 'own'])
 
         self.set_own_plugin(MiddlewarePlugin, middleware)
         self.session.request(Request('custom/request', []))
@@ -761,7 +731,7 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
         self.assertEqual(self.sent_payloads()[0]['params'], ['own'])
 
     async def test_own_session_while_starting(self) -> None:
-        def middleware(_params: Any, _next: NextRequest) -> Any:
+        def middleware(_params: Any, _send_request: SendRequest) -> Any:
             return 'own'
 
         # The manager doesn't have a session before the response to `initialize`.
@@ -770,11 +740,11 @@ class SessionRequestMiddlewareTest(SublimeAioTestCase):
         self.assertEqual(await self.session.request(Request('custom/request', {})), 'own')
 
     async def test_own_session_last(self) -> None:
-        async def other(params: Any, next_: NextRequest) -> Any:
-            return await next_([*params, 'other'])
+        async def other(params: Any, send_request: SendRequest) -> Any:
+            return await send_request([*params, 'other'])
 
-        async def own(params: Any, next_: NextRequest) -> Any:
-            return await next_([*params, 'own'])
+        async def own(params: Any, send_request: SendRequest) -> Any:
+            return await send_request([*params, 'own'])
 
         self.set_own_plugin(OwnMiddlewarePlugin, own)
         self.add_plugin(other)

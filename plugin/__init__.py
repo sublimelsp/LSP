@@ -4,13 +4,13 @@ from .api import AbstractPlugin
 from .api import command_handler
 from .api import IsApplicableContext
 from .api import LspPlugin
-from .api import NextRequest
 from .api import notification_handler
 from .api import OnPreStartContext
 from .api import PluginStartError
 from .api import register_plugin
 from .api import request_handler
 from .api import request_middleware
+from .api import SendRequest
 from .api import unregister_plugin
 from .api import uri_handler
 from .core.aio import PortableTimeoutError
@@ -89,7 +89,6 @@ __all__ = [
     'LspTextCommand',
     'LspWindowCommand',
     'MarkdownLangMap',
-    'NextRequest',
     'Notification',
     'OnPreStartContext',
     'PackagedTask',
@@ -99,6 +98,7 @@ __all__ = [
     'Request',
     'Response',
     'ResponseError',
+    'SendRequest',
     'ServerNotification',
     'ServerRequest',
     'ServerResponse',

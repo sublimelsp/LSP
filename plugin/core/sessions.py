@@ -93,11 +93,11 @@ from ...protocol import WorkspaceFullDocumentDiagnosticReport
 from ..api import AbstractPlugin
 from ..api import APIHandler
 from ..api import LspPlugin
-from ..api import NextRequest
 from ..api import notification_handler
 from ..api import PostResponseCallback
 from ..api import request_handler
 from ..api import RequestMiddleware
+from ..api import SendRequest
 from ..diagnostics import DiagnosticsIdentifier
 from ..diagnostics import DiagnosticsStorage
 from ..diagnostics import WORKSPACE_DIAGNOSTICS_RETRIGGER_DELAY
@@ -2808,12 +2808,14 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
     def _get_request_middlewares(self, method: str) -> list[RequestMiddleware]:
         """
         The middlewares that plugins registered for this session and method: those of the plugins of the other sessions
-        in this window, and then that of this session's plugin, which applies even before the manager has the session.
+        in this window, in the alphabetical order of their configuration names, and then that of this session's plugin,
+        which applies even before the manager has the session.
         """
         middlewares: list[RequestMiddleware] = []
         if manager := self.manager():
+            sessions = sorted(manager.get_sessions(), key=lambda session: session.config.name)
             middlewares.extend(
-                middleware for session in manager.get_sessions()
+                middleware for session in sessions
                 if session is not self and not session.exiting and session.plugin
                 and (middleware := session.plugin.get_request_middleware(self.config.name, method))
             )
@@ -2828,9 +2830,9 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         """
         Run the request through the middlewares and resolve it with their result.
 
-        The `next_` of the last middleware sends the request with the same request ID, so that progress, cancellation
-        and the plugin hooks work as for any other request, but it takes over the callbacks of the pending request to
-        pass the response back up the chain.
+        The `send_request` of the last middleware sends the request with the same request ID, so that progress,
+        cancellation and the plugin hooks work as for any other request, but it takes over the callbacks of the pending
+        request to pass the response back up the chain.
         """
         r = pending.request
         # The callbacks of the caller.
@@ -2841,7 +2843,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         async def send(params: Any) -> Any:
             nonlocal forwarded
             if forwarded:
-                raise RuntimeError(f"next_() of a middleware for {r.method} may be called at most once")
+                raise RuntimeError(f"send_request() of a middleware for {r.method} may be called at most once")
             forwarded = True
             if self._pending_requests.get(request_id) is not pending:
                 return Error(ErrorCodes.InternalError, "transport closed")
@@ -2862,7 +2864,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
             self.create_task(self._send_request_payload(request_id, pending))
             return await response
 
-        def chain(index: int) -> NextRequest:
+        def chain(index: int) -> SendRequest:
             if index == len(middlewares):
                 return send
             middleware = middlewares[index]
@@ -2901,7 +2903,6 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
             elif self._plugin:
                 client_request = cast('ClientRequest', cast('object', {'method': r.method, 'params': r.params}))
                 self._plugin.on_pre_send_request_async(client_request, r.view)
-                await self._plugin.on_pre_send_request(client_request, r.view)
                 r.params = client_request['params']
         except Exception as ex:
             # Don't leave the caller waiting for a response to a request that is never sent.
@@ -2912,7 +2913,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
                 pending.on_error(Error.from_exception(ex).to_lsp())
             return
         if is_cancelled():
-            # The request was cancelled while the plugin hook was running.
+            # The plugin hook cancelled the request.
             return
         # Nothing below may suspend before the transport has written the payload: `send_payload` reaches the write
         # without yielding to the event loop. Otherwise, a cancellation in between would send `$/cancelRequest` for a
@@ -3122,7 +3123,6 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
                     server_response = cast('ServerResponse',
                                            cast('object', {'method': method, 'result': response.result}))
                     self._plugin.on_server_response_async(server_response)
-                    await self._plugin.on_server_response(server_response)
                     response.result = server_response['result']
             return handler, response.result, None, None, None
         else:

@@ -35,6 +35,14 @@
       "allowedVersions": "/^4200\\./"
     },
     {
+      "description": "Keep the Lint job on Python 3.13, which tox requires (base_python in pyproject.toml) to install the Python 3.8-compatible stubs",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepNames": ["python"],
+      "allowedVersions": "<3.14"
+    },
+    {
       "description": "Group GitHub Actions updates",
       "matchManagers": [
         "github-actions"

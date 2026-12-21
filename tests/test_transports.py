@@ -69,12 +69,17 @@ class TcpServerViewStatusTests(ViewStatusTestCase):
 
 class TcpClientConnectFailureTests(SublimeAioTestCase):
 
-    async def _start_and_get_process(self, command: list[str]) -> asyncio.subprocess.Process:
+    async def _start_and_get_process(
+        self, command: list[str], *, wait_for_exit: bool = False
+    ) -> asyncio.subprocess.Process:
         processes: list[asyncio.subprocess.Process] = []
         launch_start = LaunchConfig.start
 
         async def start(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
             processes.append(await launch_start(*args, **kwargs))
+            if wait_for_exit:
+                # Let the process exit before the connect timeout starts, so that it isn't killed first.
+                await processes[-1].wait()
             return processes[-1]
 
         with patch('LSP.plugin.core.transports.TCP_CONNECT_TIMEOUT', 0.1), \
@@ -89,7 +94,7 @@ class TcpClientConnectFailureTests(SublimeAioTestCase):
         self.assertNotEqual(process.returncode, 0)
 
     async def test_handles_already_exited_process(self) -> None:
-        process = await self._start_and_get_process(['python3', '-c', ''])
+        process = await self._start_and_get_process(['python3', '-c', ''], wait_for_exit=True)
         self.assertEqual(process.returncode, 0)
 
 

@@ -1968,10 +1968,10 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
             # The delete commands run asynchronously and do not report an error. For example, ST 4215+ does not move
             # a path to the recycle bin if the path is on a different file system than the home directory.
             attempts = 0
-            while os.path.exists(path) and attempts < _DELETE_TIMEOUT_MS // _DELETE_POLL_INTERVAL_MS:  # ruff: ignore[blocking-path-method-in-async-function]
+            while os.path.exists(path) and attempts < _DELETE_TIMEOUT_MS // _DELETE_POLL_INTERVAL_MS:  # ruff: ignore[blocking-path-call-in-async-function]
                 await asyncio.sleep(_DELETE_POLL_INTERVAL_MS / 1000)
                 attempts += 1
-            if os.path.exists(path):  # ruff: ignore[blocking-path-method-in-async-function]
+            if os.path.exists(path):  # ruff: ignore[blocking-path-call-in-async-function]
                 return f'Failed to move {path} to the recycle bin'
             return None
 
@@ -2007,7 +2007,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
                     if scheme != 'file':
                         result = failure(f'CreateFile not supported for URI {uri}', index)
                         break
-                    if os.path.isfile(path):  # ruff: ignore[blocking-path-method-in-async-function]
+                    if os.path.isfile(path):  # ruff: ignore[blocking-path-call-in-async-function]
                         if options.get('overwrite'):
                             if failure_reason := await delete_file(path):
                                 result = failure(failure_reason, index)
@@ -2020,7 +2020,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
                             continue
                         result = failure(f'CreateFile failed because a file already exists at target {uri}', index)
                         break
-                    if os.path.isdir(path):  # ruff: ignore[blocking-path-method-in-async-function]
+                    if os.path.isdir(path):  # ruff: ignore[blocking-path-call-in-async-function]
                         # Don't allow to overwrite entire folders, even if the CreateFileOptions.overwrite flag is set
                         result = failure(f'CreateFile failed because a folder already exists at target {uri}', index)
                         break
@@ -2035,15 +2035,15 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
                     if old_scheme != 'file':
                         result = failure(f'RenameFile not supported for URI {old_uri}', index)
                         break
-                    if not os.path.exists(old_path):  # ruff: ignore[blocking-path-method-in-async-function]
+                    if not os.path.exists(old_path):  # ruff: ignore[blocking-path-call-in-async-function]
                         result = failure(f'RenameFile failed because {old_uri} does not exist', index)
                         break
                     new_scheme, new_path = parse_uri(new_uri)
                     if new_scheme != 'file':
                         result = failure(f'RenameFile not supported for URI {new_uri}', index)
                         break
-                    if os.path.isfile(new_path):  # ruff: ignore[blocking-path-method-in-async-function]
-                        if options.get('overwrite') and os.path.isfile(old_path):  # ruff: ignore[blocking-path-method-in-async-function]
+                    if os.path.isfile(new_path):  # ruff: ignore[blocking-path-call-in-async-function]
+                        if options.get('overwrite') and os.path.isfile(old_path):  # ruff: ignore[blocking-path-call-in-async-function]
                             if failure_reason := await delete_file(new_path):
                                 result = failure(failure_reason, index)
                                 break
@@ -2055,7 +2055,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
                             continue
                         result = failure(f'RenameFile failed because target {new_uri} already exists', index)
                         break
-                    if os.path.isdir(new_path):  # ruff: ignore[blocking-path-method-in-async-function]
+                    if os.path.isdir(new_path):  # ruff: ignore[blocking-path-call-in-async-function]
                         # Don't allow to overwrite entire folders, even if the CreateFileOptions.overwrite flag is set
                         result = failure(f'RenameFile failed because target {new_uri} already exists', index)
                         break
@@ -2069,13 +2069,13 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
                     if scheme != 'file':
                         result = failure(f'DeleteFile not supported for URI {uri}', index)
                         break
-                    if os.path.isfile(path):  # ruff: ignore[blocking-path-method-in-async-function]
+                    if os.path.isfile(path):  # ruff: ignore[blocking-path-call-in-async-function]
                         if failure_reason := await delete_file(path):
                             result = failure(failure_reason, index)
                             break
                         deleted_files.append({'uri': uri})
                         continue
-                    if os.path.isdir(path):  # ruff: ignore[blocking-path-method-in-async-function]
+                    if os.path.isdir(path):  # ruff: ignore[blocking-path-call-in-async-function]
                         if os.listdir(path) and not options.get('recursive'):
                             result = failure(f'DeleteFile failed because folder {uri} is not empty', index)
                             break

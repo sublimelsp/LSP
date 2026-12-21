@@ -94,6 +94,7 @@ from ..api import AbstractPlugin
 from ..api import APIHandler
 from ..api import LspPlugin
 from ..api import notification_handler
+from ..api import OnTransportReadyContext
 from ..api import PostResponseCallback
 from ..api import request_handler
 from ..diagnostics import DiagnosticsIdentifier
@@ -1149,6 +1150,9 @@ _PARTIAL_RESULT_PROGRESS_PREFIX = "$ublime-partial-result-progress-"
 _DELETE_TIMEOUT_MS = 1000
 _DELETE_POLL_INTERVAL_MS = 10
 
+# How long LspPlugin.on_transport_ready may take, in seconds.
+ON_TRANSPORT_READY_TIMEOUT_SEC = 5
+
 
 class Session(APIHandler, TransportCallbacks, TaskContainer):
 
@@ -1170,6 +1174,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         self.workspace_diagnostics_pending_responses: dict[DiagnosticsIdentifier, RequestController | None] = {}
         self._exiting = False
         self._end_requested = False
+        self._transport_closed = False
         self._registrations: dict[str, _RegistrationData] = {}
         self._views_opened = 0
         self._variables: dict[str, str] = {}
@@ -1427,7 +1432,11 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
             return await self._initialize_impl(variables, working_directory, transport)
         except:
             self._end_requested = True
-            await transport.close()
+            exit_code, ex1 = await transport.close()
+            try:
+                await self.on_transport_close(exit_code or 0, ex1)
+            except Exception as ex2:
+                exception_log(f"{self.config.name}: cleanup after failed initialization failed", ex2)
             raise
 
     async def _initialize_impl(
@@ -1436,12 +1445,20 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         working_directory: str | None,
         transport: Transport
     ) -> InitializeResult | Error:
-        if self._plugin_class and issubclass(self._plugin_class, LspPlugin):
-            self._plugin = self._plugin_class(weakref.ref(self))
-        self._transport = transport
-        self._transport.start()
         self.working_directory = working_directory
         self._variables = variables
+        self._transport = transport
+        if self._plugin_class and issubclass(self._plugin_class, LspPlugin):
+            self._plugin = self._plugin_class(weakref.ref(self))
+            try:
+                # The read loop of the transport is not started yet, so the plugin has exclusive access to the streams.
+                context = OnTransportReadyContext(reader=transport.reader, writer=transport.writer)
+                await asyncio.wait_for(self._plugin.on_transport_ready(context), timeout=ON_TRANSPORT_READY_TIMEOUT_SEC)
+            except asyncio.TimeoutError as ex:
+                raise TimeoutError(
+                    f"on_transport_ready did not finish in time ({ON_TRANSPORT_READY_TIMEOUT_SEC} seconds)"
+                ) from ex
+        self._transport.start()
         params = get_initialize_params(variables, self._workspace_folders, self.config)
         result = await self.request(Request.initialize(params))
         if isinstance(result, Error):
@@ -2722,6 +2739,12 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         return await session_view.shutdown()
 
     async def on_transport_close(self, exit_code: int, exception: Exception | None) -> None:
+        # Can be called twice when initialization fails after the transport has started: once by the teardown of the
+        # transport and once by initialize(). Note that `self._transport` can't be used for this check, because exit()
+        # clears it before the transport closes.
+        if self._transport_closed:
+            return
+        self._transport_closed = True
         self._exiting = True
         self._transport = None
         pending_requests = list(self._pending_requests.items())

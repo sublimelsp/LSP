@@ -1159,12 +1159,16 @@ class _SessionState(Enum):
     """
     Where a session is in its lifecycle.
 
-    It only ever moves forward:
+    It only ever moves forward, and ENDED and SERVER_EXITED are final:
 
     ```
-    RUNNING --end() or failed initialize()--> ENDING --transport closed--> ENDED
+                end() called or             transport
+              initialize() failed            closed
+    RUNNING -----------------------> ENDING ----------> ENDED
        |
-       +--transport closed--> SERVER_EXITED
+       | transport closed
+       v
+    SERVER_EXITED
     ```
     """
 

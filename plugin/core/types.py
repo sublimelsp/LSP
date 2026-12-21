@@ -311,6 +311,7 @@ class Settings:
     show_signature_help = cast("bool", None)
     show_symbol_action_links = cast("bool", None)
     show_view_status = cast("bool", None)
+    wait_for_servers_to_stop_at_application_exit = cast("bool", False)
 
     def __init__(self, s: sublime.Settings) -> None:
         self.update(s)
@@ -363,6 +364,7 @@ class Settings:
         r("show_signature_help", True)
         r("show_symbol_action_links", False)
         r("show_view_status", True)
+        r("wait_for_servers_to_stop_at_application_exit", False)
 
         log_server = s.get("log_server")
         if isinstance(log_server, bool):

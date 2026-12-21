@@ -100,7 +100,7 @@ async def open_file(
     async with _get_opening_files_lock():
         # Is the view opening right now? Then return the associated unresolved future
         for fn, fut in g_opening_files.items():
-            if fn == file or os.path.samefile(fn, file):  # ruff: ignore[blocking-path-method-in-async-function] ASYNC240
+            if fn == file or os.path.samefile(fn, file):  # ruff: ignore[blocking-path-call-in-async-function] ASYNC240
                 # Return the unresolved future. A future on_load event will resolve the future.
                 future = fut
                 break

@@ -1,4 +1,4 @@
-# ruff: file-ignore[blocking-path-method-in-async-function]
+# ruff: file-ignore[blocking-path-call-in-async-function]
 
 from __future__ import annotations
 

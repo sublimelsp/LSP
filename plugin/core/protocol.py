@@ -1,7 +1,7 @@
-# ruff: file-ignore[undefined-local-with-import-star-usage]
+# ruff: file-ignore[possibly-undefined-name-with-star-import]
 from __future__ import annotations
 
-from ...protocol import *  # For backward compatibility with LSP packages.  # ruff: ignore[undefined-local-with-import-star]
+from ...protocol import *  # For backward compatibility with LSP packages.  # ruff: ignore[star-import]
 from dataclasses import dataclass
 from typing import Any
 from typing import Callable

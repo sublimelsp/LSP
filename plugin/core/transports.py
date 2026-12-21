@@ -632,7 +632,7 @@ async def _start_subprocess(
     env: dict[str, str],
     cwd: str | None,
 ) -> asyncio.subprocess.Process:
-    if cwd and not Path(cwd).is_dir():  # ruff: ignore[blocking-path-method-in-async-function]
+    if cwd and not Path(cwd).is_dir():  # ruff: ignore[blocking-path-call-in-async-function]
         debug(f"working directory {cwd} does not exist, using current working directory instead")
         cwd = os.getcwd()
     debug(f"starting {args} in {cwd or os.getcwd()}")

@@ -312,7 +312,7 @@ Note that in the `AbstractPlugin` implementation, returning `False` resulted in 
 
 ### 10. Update `on_pre_send_request_async` and `on_server_response_async`
 
-Both methods have had their signatures simplified. They are also deprecated: once your plugin uses `LspPlugin`, replace them with the `@request_middleware` decorator, as described in [the guide for asyncio](migrating_to_async_lsp_plugin.md#replace-on_pre_send_request_async-and-on_server_response_async-with-request_middleware).
+Both methods have had their signatures simplified. They are also deprecated: once your plugin uses `LspPlugin`, replace them with the `@client_request_middleware` decorator, as described in [the guide for asyncio](migrating_to_async_lsp_plugin.md#replace-on_pre_send_request_async-and-on_server_response_async-with-client_request_middleware).
 
 `on_pre_send_request_async` no longer receives the numeric request ID and the `view` argument is now passed explicitly:
 

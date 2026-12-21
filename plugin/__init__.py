@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from .api import AbstractPlugin
+from .api import client_request_middleware
 from .api import command_handler
 from .api import IsApplicableContext
 from .api import LspPlugin
@@ -9,7 +10,6 @@ from .api import OnPreStartContext
 from .api import PluginStartError
 from .api import register_plugin
 from .api import request_handler
-from .api import request_middleware
 from .api import SendRequest
 from .api import unregister_plugin
 from .api import uri_handler
@@ -109,6 +109,7 @@ __all__ = [
     'WorkspaceFolder',
     '__version__',
     'apply_text_edits',
+    'client_request_middleware',
     'command_handler',
     'css',
     'filename_to_uri',
@@ -124,7 +125,6 @@ __all__ = [
     'register_file_watcher_implementation',
     'register_plugin',
     'request_handler',
-    'request_middleware',
     'run_coroutine',
     'run_on_asyncio_thread',
     'run_on_threadpool',

@@ -52,7 +52,7 @@ if TYPE_CHECKING:
 HANDLER_MARKER = '__HANDLER_MARKER'
 COMMAND_HANDLER_MARKER = '__COMMAND_HANDLER_MARKER'
 URI_HANDLER_MARKER = '__URI_HANDLER_MARKER'
-REQUEST_MIDDLEWARE_MARKER = '__REQUEST_MIDDLEWARE_MARKER'
+CLIENT_REQUEST_MIDDLEWARE_MARKER = '__CLIENT_REQUEST_MIDDLEWARE_MARKER'
 
 # P represents the parameters *after* the 'self' argument
 P = TypeVar('P', bound=LSPAny)
@@ -66,11 +66,11 @@ UriHandlerForDecorator = Callable[[Any, 'DocumentUri', sublime.NewFileFlags], 'A
 PostResponseCallback = Callable[[], None]
 SendRequest = Callable[[Any], 'Awaitable[Any]']
 """
-The function that a request middleware calls to send the request with the given params on: to the next middleware, or
-to the server. It returns the result of the request or an `Error`.
+The function that a client request middleware calls to send the request with the given params on: to the next
+middleware, or to the server. It returns the result of the request or an `Error`.
 """
-RequestMiddleware = Callable[[Any, 'sublime.View | None', SendRequest], 'Awaitable[Any]']
-RequestMiddlewareForDecorator = Callable[[Any, Any, 'sublime.View | None', SendRequest], 'Awaitable[Any]']
+ClientRequestMiddleware = Callable[[Any, 'sublime.View | None', SendRequest], 'Awaitable[Any]']
+ClientRequestMiddlewareForDecorator = Callable[[Any, Any, 'sublime.View | None', SendRequest], 'Awaitable[Any]']
 RequestHandlerResponse = Union[R, Tuple[R, PostResponseCallback]]
 
 
@@ -189,7 +189,7 @@ class APIHandler:
         self.handler_attr_map: dict[str, str] = {}
         self._command_handler_map: dict[str, str] = {}
         self._uri_handler_map: dict[str, str] = {}
-        self._request_middleware_map: dict[tuple[str | None, str], str] = {}
+        self._client_request_middleware_map: dict[tuple[str | None, str], str] = {}
         for name, value in inspect.getmembers(self, inspect.ismethod):
             if hasattr(value, HANDLER_MARKER):
                 self.handler_attr_map[method2attr(getattr(value, HANDLER_MARKER))] = name
@@ -197,8 +197,8 @@ class APIHandler:
                 self._command_handler_map[getattr(value, COMMAND_HANDLER_MARKER)] = name
             elif hasattr(value, URI_HANDLER_MARKER):
                 self._uri_handler_map[getattr(value, URI_HANDLER_MARKER)] = name
-            elif hasattr(value, REQUEST_MIDDLEWARE_MARKER):
-                self._request_middleware_map[getattr(value, REQUEST_MIDDLEWARE_MARKER)] = name
+            elif hasattr(value, CLIENT_REQUEST_MIDDLEWARE_MARKER):
+                self._client_request_middleware_map[getattr(value, CLIENT_REQUEST_MIDDLEWARE_MARKER)] = name
 
     def get_command_handler(self, command_name: str) -> CommandHandler[P, R] | None:
         if handler_name := self._command_handler_map.get(command_name):
@@ -210,14 +210,14 @@ class APIHandler:
             return getattr(self, handler_name)
         return None
 
-    def get_request_middleware(self, session_name: str | None, method: str) -> RequestMiddleware | None:
+    def get_client_request_middleware(self, session_name: str | None, method: str) -> ClientRequestMiddleware | None:
         """
-        Get the request middleware for the given session and method.
+        Get the client request middleware for the given session and method.
 
         :param      session_name:   The name of the session, or `None` for the session that the plugin handles.
         :param      method:         The LSP request method name.
         """
-        if handler_name := self._request_middleware_map.get((session_name, method)):
+        if handler_name := self._client_request_middleware_map.get((session_name, method)):
             return getattr(self, handler_name)
         return None
 
@@ -346,9 +346,9 @@ def uri_handler(scheme: str) -> Callable[[UriHandlerForDecorator], UriHandlerFor
     return decorator
 
 
-def request_middleware(
+def client_request_middleware(
     method: str, *, session: str | None = None
-) -> Callable[[RequestMiddlewareForDecorator], RequestMiddlewareForDecorator]:
+) -> Callable[[ClientRequestMiddlewareForDecorator], ClientRequestMiddlewareForDecorator]:
     """
     Decorator to mark a coroutine method as a middleware for a client request, i.e. a request that LSP sends to a
     server.
@@ -394,7 +394,7 @@ def request_middleware(
 
     Usage:
         ```py
-        @request_middleware('textDocument/rename', session='LSP-tsgo')
+        @client_request_middleware('textDocument/rename', session='LSP-tsgo')
         async def on_rename(
             self, params: RenameParams, view: sublime.View | None, send_request: SendRequest
         ) -> WorkspaceEdit | Error | None:
@@ -407,11 +407,11 @@ def request_middleware(
     :param      method:     The LSP request method name (e.g., 'textDocument/rename').
     :param      session:    The configuration name of the session whose server receives the requests (e.g.,
                             'LSP-tsgo'), or `None` for the plugin's own server.
-    :returns:   A decorator that registers the coroutine function as a request middleware.
+    :returns:   A decorator that registers the coroutine function as a client request middleware.
     """
 
-    def decorator(func: RequestMiddlewareForDecorator) -> RequestMiddlewareForDecorator:
-        setattr(func, REQUEST_MIDDLEWARE_MARKER, (session, method))
+    def decorator(func: ClientRequestMiddlewareForDecorator) -> ClientRequestMiddlewareForDecorator:
+        setattr(func, CLIENT_REQUEST_MIDDLEWARE_MARKER, (session, method))
         return func
 
     return decorator
@@ -611,13 +611,13 @@ class LspPlugin(APIHandler):
         """
         pass
 
-    @deprecated("use the request_middleware decorator instead")
+    @deprecated("use the client_request_middleware decorator instead")
     def on_pre_send_request_async(self, request: ClientRequest, view: sublime.View | None) -> None:
         """
         Notifies about a request that is about to be sent to the language server.
 
-        A middleware of the `@request_middleware` decorator does the same for one request method, and also gets the
-        result of the request.
+        A middleware of the `@client_request_middleware` decorator does the same for one request method, and also gets
+        the result of the request.
 
         :param    request:     The request object. The request['params'] can be modified by the plugin.
         :param    view:        The corresponding View if applicable.
@@ -666,13 +666,13 @@ class LspPlugin(APIHandler):
         """
         pass
 
-    @deprecated("use the request_middleware decorator instead")
+    @deprecated("use the client_request_middleware decorator instead")
     def on_server_response_async(self, response: ServerResponse) -> None:
         """
         Notifies about a response message that has been received from the language server.
 
-        Only successful responses are passed to this method. A middleware of the `@request_middleware` decorator does
-        the same for one request method, and also gets the params of the request and error responses.
+        Only successful responses are passed to this method. A middleware of the `@client_request_middleware` decorator
+        does the same for one request method, and also gets the params of the request and error responses.
 
         :param    response:  The response object to the request. The response['result'] field can be modified by the
                              plugin, before it gets further handled by the LSP package.

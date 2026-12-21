@@ -92,11 +92,11 @@ from ...protocol import WorkspaceFolder as LspWorkspaceFolder
 from ...protocol import WorkspaceFullDocumentDiagnosticReport
 from ..api import AbstractPlugin
 from ..api import APIHandler
+from ..api import ClientRequestMiddleware
 from ..api import LspPlugin
 from ..api import notification_handler
 from ..api import PostResponseCallback
 from ..api import request_handler
-from ..api import RequestMiddleware
 from ..api import SendRequest
 from ..diagnostics import DiagnosticsIdentifier
 from ..diagnostics import DiagnosticsStorage
@@ -1113,7 +1113,7 @@ class _PendingRequest:
     sent: bool = False
     """Whether the payload of the request has been written to the transport."""
     middleware_task: asyncio.Task | None = None
-    """The task that runs the request through the request middlewares of plugins, if any."""
+    """The task that runs the request through the client request middlewares of plugins, if any."""
 
 
 class _RegistrationData:
@@ -2791,7 +2791,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         pending = _PendingRequest(r, on_result, on_error)
         self._pending_requests[request_id] = pending
         self._invoke_views(r, "on_request_started_async", result, r)
-        if middlewares := self._get_request_middlewares(r.method):
+        if middlewares := self._get_client_request_middlewares(r.method):
 
             def on_middlewares_done(task: asyncio.Task) -> None:
                 # Also when the task was cancelled before it started.
@@ -2805,27 +2805,27 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
             self.create_task(self._send_request_payload(request_id, pending))
         return result
 
-    def _get_request_middlewares(self, method: str) -> list[RequestMiddleware]:
+    def _get_client_request_middlewares(self, method: str) -> list[ClientRequestMiddleware]:
         """
         The middlewares that plugins registered for this session and method: those of the plugins of the other sessions
         in this window, in the alphabetical order of their configuration names, and then that of this session's plugin,
         which applies even before the manager has the session.
         """
-        middlewares: list[RequestMiddleware] = []
+        middlewares: list[ClientRequestMiddleware] = []
         if manager := self.manager():
             sessions = sorted(manager.get_sessions(), key=lambda session: session.config.name)
             middlewares.extend(
                 middleware for session in sessions
                 if session is not self and not session.exiting and session.plugin
-                and (middleware := session.plugin.get_request_middleware(self.config.name, method))
+                and (middleware := session.plugin.get_client_request_middleware(self.config.name, method))
             )
-        if self._plugin and (middleware := self._plugin.get_request_middleware(None, method)
-                             or self._plugin.get_request_middleware(self.config.name, method)):
+        if self._plugin and (middleware := self._plugin.get_client_request_middleware(None, method)
+                             or self._plugin.get_client_request_middleware(self.config.name, method)):
             middlewares.append(middleware)
         return middlewares
 
     async def _send_request_through_middlewares(
-        self, request_id: int, pending: _PendingRequest, middlewares: list[RequestMiddleware]
+        self, request_id: int, pending: _PendingRequest, middlewares: list[ClientRequestMiddleware]
     ) -> None:
         """
         Run the request through the middlewares and resolve it with their result.
@@ -2875,7 +2875,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         except Error as error:
             result = error
         except Exception as ex:
-            exception_log(f"Error in request middleware for {r.method}", ex)
+            exception_log(f"Error in client request middleware for {r.method}", ex)
             result = Error.from_exception(ex)
         finally:
             pending.middleware_task = None

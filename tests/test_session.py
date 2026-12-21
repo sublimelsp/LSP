@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from .setup import SublimeAioTestCase
 from .test_mocks import TEST_CONFIG
+from LSP.plugin import client_request_middleware
 from LSP.plugin import LspPlugin
-from LSP.plugin import request_middleware
 from LSP.plugin import SendRequest
 from LSP.plugin.core.collections import DottedDict
 from LSP.plugin.core.protocol import Error
@@ -466,7 +466,7 @@ class MiddlewarePlugin(LspPlugin):
         super().__init__(weaksession)
         self.middleware: Middleware | None = None
 
-    @request_middleware('custom/request', session='test')
+    @client_request_middleware('custom/request', session='test')
     async def on_custom_request(self, params: Any, view: sublime.View | None, send_request: SendRequest) -> Any:
         if self.middleware is None:
             raise AssertionError('the middleware must not be called')
@@ -477,12 +477,12 @@ class MiddlewarePlugin(LspPlugin):
 class OwnMiddlewarePlugin(MiddlewarePlugin):
     """A plugin with a middleware for the requests of its own session."""
 
-    @request_middleware('custom/request')
+    @client_request_middleware('custom/request')
     async def on_own_custom_request(self, params: Any, view: sublime.View | None, send_request: SendRequest) -> Any:
         return await self.on_custom_request(params, view, send_request)
 
 
-class SessionRequestMiddlewareTest(SublimeAioTestCase):
+class SessionClientRequestMiddlewareTest(SublimeAioTestCase):
 
     def setUp(self) -> None:
         self.manager = MockManager(sublime.active_window())

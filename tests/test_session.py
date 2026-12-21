@@ -322,6 +322,21 @@ class SessionExitTest(SublimeAioTestCase):
         transport.close.assert_awaited_once()
         self.assertIsNone(session._transport)
 
+    async def test_server_exiting_by_itself_is_not_an_end_request(self) -> None:
+        manager = MockManager(sublime.active_window())
+        session = Session(manager=manager, logger=MockLogger(), workspace_folders=[], config=TEST_CONFIG,
+                          plugin_class=None)
+        session._transport = AsyncMock()
+        with patch.object(manager, "on_post_exit", AsyncMock()) as on_post_exit:
+            await session.on_transport_close(1, None)
+            # Neither a second notification nor a late end() does anything anymore.
+            await session.on_transport_close(1, None)
+            await session.end()
+        self.assertTrue(session.exiting)
+        self.assertFalse(session.end_requested)
+        self.assertIsNone(session._transport)
+        on_post_exit.assert_awaited_once_with(session, 1, None)
+
 
 class SessionProgressTest(SublimeAioTestCase):
 

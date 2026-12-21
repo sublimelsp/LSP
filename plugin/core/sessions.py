@@ -179,6 +179,7 @@ from .workspace import WorkspaceFolder
 from abc import ABC
 from abc import abstractmethod
 from dataclasses import dataclass
+from enum import Enum
 from enum import IntFlag
 from functools import lru_cache
 from functools import partial
@@ -1154,6 +1155,29 @@ _DELETE_POLL_INTERVAL_MS = 10
 ON_TRANSPORT_READY_TIMEOUT_SEC = 5
 
 
+class _SessionState(Enum):
+    """
+    Where a session is in its lifecycle.
+
+    It only ever moves forward:
+
+    ```
+    RUNNING --end() or failed initialize()--> ENDING --transport closed--> ENDED
+       |
+       +--transport closed--> SERVER_EXITED
+    ```
+    """
+
+    RUNNING = 1
+    """Initializing or initialized. Requests can be sent."""
+    ENDING = 2
+    """The session is being stopped on purpose, but the transport has not closed yet."""
+    ENDED = 3
+    """The transport closed after the session was stopped on purpose."""
+    SERVER_EXITED = 4
+    """The transport closed while the session was running: the server went away by itself, maybe a crash."""
+
+
 class Session(APIHandler, TransportCallbacks, TaskContainer):
 
     def __init__(self, manager: Manager, logger: Logger, workspace_folders: list[WorkspaceFolder],
@@ -1172,9 +1196,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         self.diagnostics = DiagnosticsStorage()
         self.diagnostics_result_ids: dict[tuple[DocumentUri, DiagnosticsIdentifier], str | None] = {}
         self.workspace_diagnostics_pending_responses: dict[DiagnosticsIdentifier, RequestController | None] = {}
-        self._exiting = False
-        self._end_requested = False
-        self._transport_closed = False
+        self._state = _SessionState.RUNNING
         self._registrations: dict[str, _RegistrationData] = {}
         self._views_opened = 0
         self._variables: dict[str, str] = {}
@@ -1207,12 +1229,13 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
 
     @property
     def exiting(self) -> bool:
-        return self._exiting
+        """Whether the session is stopping or has stopped, so it must not be used anymore."""
+        return self._state is not _SessionState.RUNNING
 
     @property
     def end_requested(self) -> bool:
-        """Whether `end()` was called, so the server stopping afterwards is not a crash."""
-        return self._end_requested
+        """Whether the session was stopped on purpose, so the server stopping afterwards is not a crash."""
+        return self._state in {_SessionState.ENDING, _SessionState.ENDED}
 
     # --- session view management --------------------------------------------------------------------------------------
 
@@ -1234,7 +1257,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
                 await self.end()
                 self._maybe_end_task = None
 
-        if self._exiting:
+        if self.exiting:
             # This means we're really ending, just return and let this object shutdown.
             return
         # If we're at this point, then we are certain the `end()` method isn't running. Maybe there is an existing
@@ -1431,7 +1454,9 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         try:
             return await self._initialize_impl(variables, working_directory, transport)
         except:
-            self._end_requested = True
+            # The server may have exited by itself already, which is reported as such.
+            if self._state is _SessionState.RUNNING:
+                self._state = _SessionState.ENDING
             exit_code, ex1 = await transport.close()
             try:
                 await self.on_transport_close(exit_code or 0, ex1)
@@ -2701,10 +2726,9 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
     # --- shutdown dance -----------------------------------------------------------------------------------------------
 
     async def end(self) -> None:
-        if self._exiting:
+        if self.exiting:
             return
-        self._exiting = True
-        self._end_requested = True
+        self._state = _SessionState.ENDING
         if self._plugin:
             self._plugin.on_session_end_async(None, None)
             self._plugin = None
@@ -2742,10 +2766,12 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         # Can be called twice when initialization fails after the transport has started: once by the teardown of the
         # transport and once by initialize(). Note that `self._transport` can't be used for this check, because exit()
         # clears it before the transport closes.
-        if self._transport_closed:
+        if self._state is _SessionState.RUNNING:
+            self._state = _SessionState.SERVER_EXITED
+        elif self._state is _SessionState.ENDING:
+            self._state = _SessionState.ENDED
+        else:
             return
-        self._transport_closed = True
-        self._exiting = True
         self._transport = None
         pending_requests = list(self._pending_requests.items())
         self._pending_requests.clear()
@@ -2784,7 +2810,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
         loop = asyncio.get_running_loop()
         future = loop.create_future()
         result = CancellableRequest(future, request_id, self)
-        if self._exiting and r.method != "shutdown":
+        if self.exiting and r.method != "shutdown":
             future.cancel()
             return result
         if r.progress and isinstance(r.params, dict):
@@ -3070,7 +3096,7 @@ class Session(APIHandler, TransportCallbacks, TaskContainer):
                         raise
             except Exception as err:
                 exception_log(f"Error handling {typestr}", err)
-        elif not self._exiting:
+        elif not self.exiting:
             debug("no handler found for payload:", payload)
 
     async def _handle_plugin_on_pre_send_response_async(

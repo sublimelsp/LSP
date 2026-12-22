@@ -54,6 +54,9 @@ class MockManager(Manager):
     def get_session(self, config_name: str, file_path: str) -> Session | None:
         pass
 
+    def is_session_starting(self) -> bool:
+        return False
+
     def get_project_path(self, file_name: str) -> str | None:
         return None
 

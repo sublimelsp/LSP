@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from .api import AbstractPlugin
+from .api import client_request_middleware
 from .api import command_handler
 from .api import IsApplicableContext
 from .api import LspPlugin
@@ -10,6 +11,7 @@ from .api import OnTransportReadyContext
 from .api import PluginStartError
 from .api import register_plugin
 from .api import request_handler
+from .api import SendRequest
 from .api import unregister_plugin
 from .api import uri_handler
 from .core.aio import PortableTimeoutError
@@ -98,6 +100,7 @@ __all__ = [
     'Request',
     'Response',
     'ResponseError',
+    'SendRequest',
     'ServerNotification',
     'ServerRequest',
     'ServerResponse',
@@ -108,6 +111,7 @@ __all__ = [
     'WorkspaceFolder',
     '__version__',
     'apply_text_edits',
+    'client_request_middleware',
     'command_handler',
     'css',
     'filename_to_uri',

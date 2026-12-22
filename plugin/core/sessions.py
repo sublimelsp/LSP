@@ -292,6 +292,14 @@ class Manager(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def is_session_starting(self) -> bool:
+        """
+        Whether a session is being started in this window, which includes installing the server and waiting for the
+        response to the initialize request. Such a session is not returned by `get_session` yet.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
     def get_project_path(self, file_path: str) -> str | None:
         """Get the project path for the given file."""
         raise NotImplementedError

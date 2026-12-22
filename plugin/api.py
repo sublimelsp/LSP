@@ -355,12 +355,20 @@ def client_request_middleware(
 
     The middleware wraps the processing of the request: it gets the params before the request is sent and returns the
     result that the caller receives. So it can change the params or the result, or answer the request without the
-    server. It wraps every client request with the given method, whether LSP or a plugin makes it.
+    server. It wraps every client request with the given method to the plugin's own server, including `initialize`,
+    whether LSP or a plugin makes it.
 
-    Without `session`, it wraps the client requests to the plugin's own server, from the `initialize` request on. With
-    `session`, it wraps the client requests to the server of the session with that configuration name in the same
-    window, for example to complete the edits of a rename of another server. That only works while the plugin's own
-    session is running.
+    Usage:
+        ```py
+        @client_request_middleware('textDocument/hover')
+        async def on_hover(
+            self, params: HoverParams, view: sublime.View | None, send_request: SendRequest
+        ) -> Hover | Error | None:
+            result = await send_request(params)
+            if isinstance(result, Error) or not result:
+                return result
+            return self.improve_hover(result)
+        ```
 
     The coroutine method is called with the params of the request, the view of the request (if any) and
     `send_request`, which sends the request with the given params on and returns its result, or an `Error`. The method
@@ -373,12 +381,27 @@ def client_request_middleware(
 
     `send_request` may be called at most once.
 
+    The decorator accepts an optional `session` argument, in which case it wraps the client requests to the server of
+    the session with that configuration name in the same window instead, for example to complete the edits of a rename
+    of another server. That only works while the plugin's own session is running.
+
+        ```py
+        @client_request_middleware('textDocument/rename', session='LSP-tsgo')
+        async def on_rename(
+            self, params: RenameParams, view: sublime.View | None, send_request: SendRequest
+        ) -> WorkspaceEdit | Error | None:
+            result = await send_request(params)
+            if isinstance(result, Error) or not result:
+                return result
+            return await self.complete_rename(params, result)
+        ```
+
     When several plugins wrap the same client request, the middlewares of the plugins of other sessions come first, in
     the alphabetical order of the configuration names of their sessions. The middleware of the plugin of the server
     that receives the request comes last, so that it sees the params that are sent to its server. For example, when
     LSP-vue wraps the `textDocument/rename` requests to LSP-tsgo, and LSP-tsgo wraps them too, a rename runs as follows:
 
-    1. LSP makes the request with its params.
+    1. LSP creates the params for the request.
     2. The middleware of LSP-vue runs until it calls `send_request`.
     3. The middleware of LSP-tsgo runs until it calls `send_request`.
     4. LSP sends the request to the server of LSP-tsgo and receives the response.
@@ -391,18 +414,6 @@ def client_request_middleware(
 
     When the request is cancelled, the task that runs the middlewares is cancelled as well, together with any request
     that a middleware awaits.
-
-    Usage:
-        ```py
-        @client_request_middleware('textDocument/rename', session='LSP-tsgo')
-        async def on_rename(
-            self, params: RenameParams, view: sublime.View | None, send_request: SendRequest
-        ) -> WorkspaceEdit | Error | None:
-            result = await send_request(params)
-            if isinstance(result, Error) or not result:
-                return result
-            return await self.complete_rename(params, result)
-        ```
 
     :param      method:     The LSP request method name (e.g., 'textDocument/rename').
     :param      session:    The configuration name of the session whose server receives the requests (e.g.,

@@ -142,11 +142,8 @@ class WindowManager(Manager, WindowConfigChangeListener, ViewStatusHandler):
     def get_sessions(self) -> Generator[Session, None, None]:
         yield from self._sessions
 
+    @override
     def is_session_starting(self) -> bool:
-        """
-        Whether a session is being started in this window, which includes installing the server and waiting for the
-        response to the initialize request. Such a session is not returned by `get_sessions` yet.
-        """
         return self._starting_count > 0
 
     def on_load_project_async(self) -> None:

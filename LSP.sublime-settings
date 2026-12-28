@@ -270,6 +270,11 @@
   // "never" - never save files automatically
   "refactoring_auto_save": "never",
 
+  // Decide what happens to running language server subprocesses application exit:
+  // - When set to false, server subprocesses are killed at application exit.
+  // - When set to true, wait for servers to stop by themselves at application eixt.
+  "wait_for_servers_to_stop_at_application_exit": false,
+
   // --- Debugging ----------------------------------------------------------------------
 
   // Show verbose debug messages in the sublime console.

@@ -1,6 +1,6 @@
 [dependency-groups]
 lint = [
-  "basedpyright==1.40.2; python_version >= '3.10'",
+  "basedpyright==1.40.3; python_version >= '3.10'",
   "orjson==3.10.15; python_version < '3.10'",
   "orjson==3.13.0; python_version >= '3.10'",
   "ruff==0.17.8",

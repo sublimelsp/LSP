@@ -13,17 +13,17 @@ Most methods of the `LspPlugin` class now have an asynchronous counterpart. You 
 |---|---|
 | `on_pre_start_async(context)` | `async on_pre_start(context)` |
 | `on_initialized_async()` | `async on_initialized()` |
-| `on_pre_send_request_async(request, view)` | `async on_pre_send_request(request, view)` |
+| `on_pre_send_request_async(request, view)` | `@client_request_middleware(method)` |
 | `on_pre_send_response_async(response)` | `async on_pre_send_response(response)` |
 | `on_pre_send_notification_async(notification)` | `async on_pre_send_notification(notification)` |
 | `on_server_request_async(request)` | `async on_server_request(request)` |
-| `on_server_response_async(response)` | `async on_server_response(response)` |
+| `on_server_response_async(response)` | `@client_request_middleware(method)` |
 | `on_server_notification_async(notification)` | `async on_server_notification(notification)` |
 | `on_text_changed_async(session_buffer)` | `async on_text_changed(session_buffer)` |
 | `on_session_end_async(exit_code, exception)` | `async on_session_end(exit_code, exception)` |
 | *(not present)* | `async on_transport_ready(context)` |
 
-Beyond these methods, there are also migration paths for existing `@command_handler`, `@request_handler`, and `@uri_handler` methods, described below.
+`on_pre_send_request_async` and `on_server_response_async` are replaced by a decorator for each request method, described [below](#replace-on_pre_send_request_async-and-on_server_response_async-with-client_request_middleware). Beyond these methods, there are also migration paths for existing `@command_handler`, `@request_handler`, and `@uri_handler` methods, described below.
 
 ## Migration Suggestions
 
@@ -269,6 +269,44 @@ async def on_open_foo_uri(self, uri: DocumentUri, flags: sublime.NewFileFlags) -
         return view.sheet()
     return None
 ```
+
+### Replace `on_pre_send_request_async` and `on_server_response_async` with `@client_request_middleware`
+
+These hooks are called for every client request to the server, and for every successful response to one. Instead, decorate a coroutine method with `@client_request_middleware` for each request method that you handle. The method gets the params of the request and the function that sends it on, and returns the result that LSP receives:
+
+```python
+# Before
+from LSP.plugin import ClientRequest
+from LSP.plugin import ServerResponse
+
+def on_pre_send_request_async(self, request: ClientRequest, view: sublime.View | None) -> None:
+    if request['method'] == 'textDocument/hover':
+        request['params']['verbosityLevel'] = self.verbosity_level
+
+def on_server_response_async(self, response: ServerResponse) -> None:
+    if response['method'] == 'textDocument/hover':
+        add_verbosity_controls(response['result'])
+```
+
+```python
+# After
+from LSP.plugin import Error
+from LSP.plugin import client_request_middleware
+from LSP.plugin import SendRequest
+
+@client_request_middleware('textDocument/hover')
+async def on_hover(self, params: HoverParams, view: sublime.View | None, send_request: SendRequest) -> Hover | Error | None:
+    result = await send_request({**params, 'verbosityLevel': self.verbosity_level})
+    if not isinstance(result, Error):
+        add_verbosity_controls(result)
+    return result
+```
+
+Note that:
+
+- The middleware gets the params and the result of the same request, so it doesn't have to keep state between a request and its response.
+- It also gets error responses, as an `Error`. Return it unchanged unless you handle it.
+- It can answer the request without calling `send_request`, and it can wrap the requests of another session with the `session` argument. See the docstring of `client_request_middleware` for details.
 
 ### Don't run long-running functions in a coroutine function
 
